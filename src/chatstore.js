@@ -47,7 +47,10 @@ class ChatStore {
 
   async save(chat) {
     await fsp.mkdir(this.dir, { recursive: true });
-    await fsp.writeFile(this.file(chat.id), JSON.stringify(chat));
+    // Write to a temporary file and rename it, so closing VS Code mid-write can't leave a broken chat.
+    const tmp = `${this.file(chat.id)}.${process.pid}.tmp`;
+    await fsp.writeFile(tmp, JSON.stringify(chat));
+    await fsp.rename(tmp, this.file(chat.id));
     return this.update(async (index) => {
       index[chat.id] = { id: chat.id, title: chat.title, updated: chat.updated, root: chat.root };
       await this.prune(index, chat.id);

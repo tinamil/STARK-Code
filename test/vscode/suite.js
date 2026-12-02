@@ -112,6 +112,11 @@ exports.run = async function run() {
     await until(() => provider.pending.size === 1, 'the approval prompt');
     assert.strictEqual(lastOf('approval').summary, 'Create new.txt (+1 −0)');
     assert.ok(!fs.existsSync(path.join(root, 'new.txt')), 'nothing is written before approval');
+    // The chat is already in History while the run waits, in case VS Code is closed now.
+    await until(async () => {
+      const saved = await provider.chats.load(provider.agent.chatId).catch(() => null);
+      return saved && saved.messages.some((x) => x.role === 'user' && String(x.content).includes('create new.txt'));
+    }, 'the chat to be saved mid-run');
     // Redraw while the prompt is waiting: the real page is thrown away, reloads, and is rebuilt.
     posts.length = 0;
     await provider.onMessage({ type: 'refresh', draft: 'half typed' });

@@ -84,7 +84,17 @@ class ChatViewProvider {
   }
 
   async getKey() { return (await this.context.secrets.get(SECRET_KEY)) || ''; }
-  post(m) { if (this.view) this.view.webview.postMessage(m); }
+  post(m) {
+    if (this.view) this.view.webview.postMessage(m);
+    // Save as the conversation grows, not only when a request finishes, so a run that never
+    // finishes (VS Code closed, a stuck command) is still in History.
+    if (m.type === 'user' || m.type === 'assistantEnd' || m.type === 'toolResult' || m.type === 'approval') this.saveChatSoon();
+  }
+
+  saveChatSoon() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => this.saveChat(), 500);
+  }
 
   updateApprovalContext() {
     vscode.commands.executeCommand('setContext', 'oaiAgent.awaitingApproval', this.pending.size > 0);
@@ -282,10 +292,15 @@ ${panelBody()}
   }
 
   // ----- persistence -----
-  async saveChat() {
-    if (!this.agent.messages.some((m) => m.role === 'user')) return;
-    try { await this.chats.save(this.agent.toJSON()); }
-    catch (e) { this.post({ type: 'error', text: `Could not save this chat: ${e.message}` }); }
+  /** Saves the current chat. Saves run one at a time, each with the latest state. */
+  saveChat() {
+    clearTimeout(this.saveTimer);
+    this.saving = (this.saving || Promise.resolve()).then(async () => {
+      if (!this.agent.messages.some((m) => m.role === 'user')) return;
+      try { await this.chats.save(this.agent.toJSON()); }
+      catch (e) { this.post({ type: 'error', text: `Could not save this chat: ${e.message}` }); }
+    });
+    return this.saving;
   }
 
   async listChats() {
@@ -349,6 +364,7 @@ ${panelBody()}
 async function activate(context) {
   await migrateSettings();
   const provider = new ChatViewProvider(context);
+  activeProvider = provider;
   // Always-visible way back to the panel, wherever it is docked or hidden.
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   status.text = '$(comment-discussion) STARK Code';
@@ -379,6 +395,8 @@ async function activate(context) {
   return { provider };
 }
 
-function deactivate() {}
+let activeProvider = null;
+// VS Code is closing: save the chat, even mid-run.
+function deactivate() { return activeProvider ? activeProvider.saveChat() : undefined; }
 
 module.exports = { activate, deactivate };
