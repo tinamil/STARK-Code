@@ -133,7 +133,8 @@ ui('setup: model picker lists names under the field, filters, and is keyboard dr
   await send({ type: 'setup', baseUrl: 'https://x/v1', model: '', hasKey: true, compactAt: 50000, compactTo: 10000, approvalMode: 'ask', version: '9.8.7' });
   assert.strictEqual(await page.textContent('#panel .ver'), 'STARK Code v9.8.7');
   assert.strictEqual(await page.inputValue('#sMem'), 'standard');
-  assert.strictEqual(await page.locator('#sMem option').count(), 3, 'no Custom entry when a preset matches');
+  assert.strictEqual(await page.locator('#sMem option').count(), 4, 'no Custom entry when a preset matches');
+  assert.match(await page.textContent('#sMem option[value="max"]'), /^Maximum: .*daily budget fast$/);
   await send({ type: 'setupModels', models: [{ id: 'gemini-flash', tools: false }, { id: 'gemini-flash-withtools', tools: true }, { id: 'gemini-lite-withtools', tools: true }] });
   await page.click('#sModel');
   assert.deepStrictEqual(await page.$$eval('#sList .cname', (o) => o.map((x) => x.textContent)), ['gemini-flash-withtools', 'gemini-lite-withtools'], 'models without tool support are hidden');
