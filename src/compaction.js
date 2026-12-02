@@ -3,21 +3,35 @@
 const { resolvePath, rel } = require('./tools');
 const { isContextOverflow } = require('./limits');
 
+const DEFAULT_HIGH = 50000;        // compactAt default
+const DEFAULT_LOW = 10000;         // compactTo default
+const MIN_HIGH = 2000;
+const MAX_SHARE_OF_WINDOW = 0.7;   // leave room in the window for the reply and the next step
+
 class Compaction {
   /**
-   * Rolling compaction. When the conversation passes the high mark (compactAt, default 50k tokens),
-   * the oldest steps are summarized so it drops to about the low mark (compactTo, default 10k).
-   * The high mark never exceeds 70% of the effective context window (the "Maximum" preset asks for
-   * more than any window so it always lands there). When the high mark is lowered that way, the low
-   * mark is lowered in proportion, though not below the standard 10k.
+   * Rolling compaction. When the conversation passes the high mark (compactAt), the oldest steps
+   * are summarized so it drops to about the low mark (compactTo).
    */
   compactionMarks(cfg) {
     const window = this.effectiveWindow(cfg);
-    const at = cfg.compactAt > 0 ? cfg.compactAt : 50000;
-    const high = Math.max(2000, Math.min(at, Math.floor(window * 0.7)));
-    let low = cfg.compactTo > 0 ? cfg.compactTo : 10000;
-    if (high < at) low = Math.max(Math.floor(low * high / at), Math.min(10000, low));   // but not below the standard 10k
-    if (low > high / 2) low = Math.floor(high / 2);
+    const wantHigh = cfg.compactAt > 0 ? cfg.compactAt : DEFAULT_HIGH;
+    const wantLow = cfg.compactTo > 0 ? cfg.compactTo : DEFAULT_LOW;
+
+    // The high mark has to fit in the window. (The "Maximum" preset asks for more than any window,
+    // so it always lands here.)
+    const high = Math.max(MIN_HIGH, Math.min(wantHigh, Math.floor(window * MAX_SHARE_OF_WINDOW)));
+
+    // If the window lowered the high mark, lower the low mark by the same share,
+    // but don't go below the standard low mark.
+    let low = wantLow;
+    if (high < wantHigh) {
+      const scaled = Math.floor(wantLow * high / wantHigh);
+      low = Math.max(scaled, Math.min(DEFAULT_LOW, wantLow));
+    }
+
+    // Keep at most half the high mark, so each summary frees real room.
+    low = Math.min(low, Math.floor(high / 2));
     return { window, high, low };
   }
 

@@ -176,19 +176,22 @@
   // ---------- side panel (setup / history) ----------
   function closePanel() { panel.hidden = true; panel.innerHTML = ''; delete panel.dataset.kind; }
   // How much of the conversation is kept before older steps are summarized (compactAt -> compactTo).
+  // Maximum asks for more than any context window; the agent then uses 70% of the largest request
+  // the model and gateway allow, and keeps a quarter of that (see compactionMarks in src/compaction.js).
+  const AS_LARGE_AS_ALLOWED = 100000000;
   const MEMORY_PRESETS = [
     { id: 'small', at: 25000, to: 5000, label: 'Small: fewest tokens' },
     { id: 'standard', at: 50000, to: 10000, label: 'Standard' },
     { id: 'large', at: 150000, to: 30000, label: 'Large: remembers more, costs more' },
-    // More than any context window: the agent uses 70% of the largest request the model and gateway
-    // allow, and keeps a quarter of that after summarizing.
-    { id: 'max', at: 100000000, to: 25000000, label: 'Maximum: as much as the model and gateway allow. Uses the daily budget fast', sizes: false },
+    { id: 'max', at: AS_LARGE_AS_ALLOWED, to: AS_LARGE_AS_ALLOWED / 4, label: 'Maximum: as much as the model and gateway allow. Uses the daily budget fast' },
   ];
   const APPROVAL_MODES = [['ask', 'Ask before edits and commands'], ['autoEdit', 'Allow edits, ask before commands'], ['auto', 'Never ask (dangerous)']];
   const kTokens = (n) => `${Math.round(n / 1000)}k`;
+  // Fixed-size presets show their sizes; Maximum's depend on the model and gateway.
+  const presetText = (p) => (p.at === AS_LARGE_AS_ALLOWED ? p.label : `${p.label} (summarize at ${kTokens(p.at)} tokens, down to ${kTokens(p.to)})`);
   function memoryOptions(m) {
     const cur = MEMORY_PRESETS.find((p) => p.at === m.compactAt && p.to === m.compactTo);
-    const opts = MEMORY_PRESETS.map((p) => `<option value="${p.id}"${p === cur ? ' selected' : ''}>${p.label}${p.sizes === false ? '' : ` (summarize at ${kTokens(p.at)} tokens, down to ${kTokens(p.to)})`}</option>`);
+    const opts = MEMORY_PRESETS.map((p) => `<option value="${p.id}"${p === cur ? ' selected' : ''}>${presetText(p)}</option>`);
     // Values set by hand in Settings stay as they are unless a preset is picked.
     if (!cur && m.compactAt) opts.push(`<option value="custom" selected>Custom (${kTokens(m.compactAt)} down to ${kTokens(m.compactTo)}, from Settings)</option>`);
     return opts.join('');
