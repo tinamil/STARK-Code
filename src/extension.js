@@ -91,9 +91,11 @@ class ChatViewProvider {
     if (m.type === 'user' || m.type === 'assistantEnd' || m.type === 'toolResult' || m.type === 'approval') this.saveChatSoon();
   }
 
+  // At most one save every 2 s while the agent works: a save writes the whole chat, including
+  // Rewind's file copies, and steady activity must not keep postponing it.
   saveChatSoon() {
-    clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => this.saveChat(), 500);
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => this.saveChat(), 2000);
   }
 
   updateApprovalContext() {
@@ -292,7 +294,7 @@ ${panelBody()}
   // ----- persistence -----
   /** Saves the current chat. Saves run one at a time, each with the latest state. */
   saveChat() {
-    clearTimeout(this.saveTimer);
+    clearTimeout(this.saveTimer); this.saveTimer = null;
     this.saving = (this.saving || Promise.resolve()).then(async () => {
       if (!this.agent.messages.some((m) => m.role === 'user')) return;
       try { await this.chats.save(this.agent.toJSON()); }
