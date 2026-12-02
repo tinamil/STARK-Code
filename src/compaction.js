@@ -2,6 +2,7 @@
 // /compact. These are methods of Agent (mixed in by src/agent.js), so `this` is the agent.
 const { resolvePath, rel } = require('./tools');
 const { isContextOverflow } = require('./limits');
+const { SUMMARY_PREFIX, SUMMARY_ACK } = require('./markers');
 
 const DEFAULT_HIGH = 50000;        // compactAt default
 const DEFAULT_LOW = 10000;         // compactTo default
@@ -104,7 +105,7 @@ class Compaction {
 
   /** The summary message: exact facts kept by the extension, then the model's summary of the rest. */
   summaryMessage(summary, kept) {
-    const parts = ['[Summary of earlier conversation in this session]'];
+    const parts = [SUMMARY_PREFIX];
     const reqs = this.pinned.requests;
     if (reqs.length) {
       const total = reqs.reduce((n, r) => n + r.text.length, 0);
@@ -153,7 +154,7 @@ class Compaction {
     }
     this.collectPinned(head);
     const kept = this.messages.slice(cut);
-    this.messages = [this.messages[0], this.summaryMessage(summary, kept), { role: 'assistant', content: 'Understood. Continuing from the summary.' }, ...kept];
+    this.messages = [this.messages[0], this.summaryMessage(summary, kept), { role: 'assistant', content: SUMMARY_ACK }, ...kept];
     if (this.messages[3] && this.messages[3].role === 'assistant' && this.messages[2].role === 'assistant') {
       this.messages.splice(2, 1);
     }
@@ -210,7 +211,7 @@ class Compaction {
       const before = this.est(this.messages);
       const summary = await this.summarize(cfg, body, this.effectiveWindow(cfg), focus);
       this.collectPinned(body);
-      this.messages = [this.messages[0], this.summaryMessage(summary, []), { role: 'assistant', content: 'Understood. Continuing from the summary.' }];
+      this.messages = [this.messages[0], this.summaryMessage(summary, []), { role: 'assistant', content: SUMMARY_ACK }];
       this.readFiles.clear();
       this.ui.post({ type: 'compacted', summary: this.messages[1].content, before, after: this.est(this.messages) });
       return true;
