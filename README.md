@@ -43,7 +43,7 @@ STARK locks API keys 14 days after they're created or unlocked. When that happen
 - On HTTP 429 the agent waits for the `Retry-After` time, retrying up to 5 times.
 - Remaining daily credits from `X-RateLimit-*-Credits-Day` appear next to context usage.
 - `X-Stark-Key-Expiring-Soon` triggers a warning that your key is near expiry.
-- If `/models` reports `capabilities.tools: false`, the model picker marks that model "(no tools)".
+- If `/models` reports `capabilities.tools: false`, that model is left out of both model pickers, since the agent needs tool calling. The current model stays listed (marked "(no tools)") until you switch, and you can still type any name in Settings. If the server reports no capabilities, every model is listed.
 
 ## While the agent works
 - **Add instructions:** type a message and press Enter while the agent is working. It is queued and delivered after the current step, so you can correct or extend the task without stopping it. If you queue several messages, they are delivered together as one message. A queued message can be removed before it is sent. If the agent stops first, the message goes back into the input box.

@@ -285,4 +285,14 @@ async function testConnection(opts) {
   }
 }
 
-module.exports = { streamChat, listModels, testConnection, readMeta, LlmError };
+/**
+ * Models for the header dropdown: the configured ones plus the server's, without models the server
+ * says can't call tools (the agent can't work with them). The current model is always kept, marked.
+ */
+function pickerModels(serverModels, configured, current) {
+  const noTools = new Set(serverModels.filter((m) => m.tools === false).map((m) => m.id));
+  const ids = [...new Set([current, ...(configured || []), ...serverModels.map((m) => m.id)].filter(Boolean))];
+  return ids.filter((id) => id === current || !noTools.has(id)).map((id) => ({ id, noTools: noTools.has(id) }));
+}
+
+module.exports = { pickerModels, streamChat, listModels, testConnection, readMeta, LlmError };

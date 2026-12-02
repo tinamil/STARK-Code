@@ -2,7 +2,7 @@ const vscode = require('vscode');
 const os = require('os');
 const path = require('path');
 const { Agent, displayArgs } = require('./agent');
-const { listModels, testConnection } = require('./llm');
+const { pickerModels, listModels, testConnection } = require('./llm');
 const { createEditorIo } = require('./editorio');
 const { ChatStore } = require('./chatstore');
 const { panelBody } = require('./panelhtml');
@@ -116,9 +116,7 @@ class ChatViewProvider {
 
   sendConfig() {
     const c = getConfig();
-    const noTools = new Set(this.serverModels.filter((m) => m.tools === false).map((m) => m.id));
-    const ids = [...new Set([c.model, ...(c.models || []), ...this.serverModels.map((m) => m.id)].filter(Boolean))];
-    const models = ids.map((id) => ({ id, noTools: noTools.has(id) }));
+    const models = pickerModels(this.serverModels, c.models, c.model);
     this.post({ type: 'config', model: c.model, baseUrl: c.baseUrl, models, approvalMode: c.approvalMode });
   }
   async refreshServerModels() {

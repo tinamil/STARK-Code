@@ -53,3 +53,10 @@ test('connection test: round trip, a gateway that drops tools, models without to
   assert.ok(r.lines.some((l) => /does not support tool calling/.test(l)));
   assert.deepStrictEqual((await listModels({ baseUrl: srv.base })).map((m) => [m.id, m.tools]), [['good', true], ['tiny', false]]);
 });
+
+test('header model list leaves out models without tool support, except the current one', () => {
+  const { pickerModels } = require('../src/llm');
+  const server = [{ id: 'a-withtools', tools: true }, { id: 'a', tools: false }, { id: 'b' }];
+  assert.deepStrictEqual(pickerModels(server, ['mine'], 'a-withtools'), [{ id: 'a-withtools', noTools: false }, { id: 'mine', noTools: false }, { id: 'b', noTools: false }]);
+  assert.deepStrictEqual(pickerModels(server, [], 'a').map((m) => [m.id, m.noTools]), [['a', true], ['a-withtools', false], ['b', false]]);
+});

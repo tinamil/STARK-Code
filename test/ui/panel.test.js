@@ -136,7 +136,8 @@ ui('setup: model picker lists names under the field, filters, and is keyboard dr
   assert.strictEqual(await page.locator('#sMem option').count(), 3, 'no Custom entry when a preset matches');
   await send({ type: 'setupModels', models: [{ id: 'gemini-flash', tools: false }, { id: 'gemini-flash-withtools', tools: true }, { id: 'gemini-lite-withtools', tools: true }] });
   await page.click('#sModel');
-  assert.deepStrictEqual(await page.$$eval('#sList .cname', (o) => o.map((x) => x.textContent)), ['gemini-flash-withtools', 'gemini-lite-withtools', 'gemini-flash']);
+  assert.deepStrictEqual(await page.$$eval('#sList .cname', (o) => o.map((x) => x.textContent)), ['gemini-flash-withtools', 'gemini-lite-withtools'], 'models without tool support are hidden');
+  assert.strictEqual(await page.textContent('#sHint'), '2 models available (1 without tool support hidden)');
   const field = await page.locator('#sModel').boundingBox(), list = await page.locator('#sList').boundingBox();
   assert.ok(list.y >= field.y + field.height - 1 && Math.abs(list.x - field.x) < 4, 'the list sits directly under the field');
   await page.type('#sModel', 'lite');

@@ -250,7 +250,8 @@
   // ---------- model picker (in-panel list; native <datalist> popups are mispositioned in webviews) ----------
   const combo = { models: [], shown: [], active: -1, all: true, state: 'idle', error: '', load: null };
   function sortedModels() {
-    return combo.models.slice().sort((a, b) => ((a.tools === false) - (b.tools === false)) || a.id.localeCompare(b.id));
+    // Models the server says can't call tools are left out: the agent can't work with them.
+    return combo.models.filter((m) => m.tools !== false).sort((a, b) => a.id.localeCompare(b.id));
   }
   function openList(showAll) {
     if (!$('sModel')) return;
@@ -292,7 +293,10 @@
     else if (combo.error) { h.className = 'hint bad'; h.textContent = `Could not load models: ${combo.error}`; }
     else if (m && m.tools === false) { h.className = 'hint bad'; h.textContent = 'The server says this model does not support tool calling. The agent needs it.'; }
     else if (id && combo.models.length && !m) { h.className = 'hint warn'; h.textContent = 'Not in the server\'s model list.'; }
-    else h.textContent = combo.models.length ? `${combo.models.length} models available` : '';
+    else {
+      const hidden = combo.models.filter((x) => x.tools === false).length;
+      h.textContent = combo.models.length ? `${combo.models.length - hidden} models available${hidden ? ` (${hidden} without tool support hidden)` : ''}` : '';
+    }
   }
   function showHistory(items) {
     panel.dataset.kind = 'history'; panel.hidden = false;
