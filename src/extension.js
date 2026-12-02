@@ -6,9 +6,15 @@ const { pickerModels, listModels, testConnection } = require('./llm');
 const { createEditorIo } = require('./editorio');
 const { ChatStore } = require('./chatstore');
 const { panelBody } = require('./panelhtml');
+const { SUMMARY_ACK, REWIND_ACK, DENIED_PREFIX, DISPLAY_OUTPUT_CHARS } = require('./markers');
 
+// The extension ID, command IDs and the secret's name still say oai-agent / oaiAgent: they predate
+// the STARK Code name, and changing them would make VS Code treat upgrades as a new extension
+// (losing the saved key and chats) or break users' keybindings.
+const EXTENSION_ID = 'local.oai-agent';
 const SECRET_KEY = 'oaiAgent.apiKey';
-const PROPOSED_SCHEME = 'oai-agent-proposed';
+const PROPOSED_SCHEME = 'stark-code-proposed';   // documents shown on the right of "Open in diff editor"
+const APPROVAL_MODES = ['ask', 'autoEdit', 'auto'];
 
 // Settings live under "starkCode". They were "oaiAgent" before 0.14.0.
 const CONFIG = 'starkCode';
@@ -155,101 +161,116 @@ ${panelBody()}
     this.render();
   }
 
+  /** Messages from the panel (media/main.js). */
   async onMessage(m) {
     switch (m.type) {
-      case 'ready': {
-        // The panel (re)loaded: VS Code recreates it when the view is moved or reloaded. Rebuild it
-        // from the agent's state so a running task and any waiting prompt stay reachable.
-        if (this.agent.messages.length) {
-          this.replay();
-          this.post({ type: 'status', busy: this.agent.busy });
-          // A reply that is being written right now: show what has arrived; later text keeps appending.
-          if (typeof this.agent.streaming === 'string') { this.post({ type: 'assistantStart' }); if (this.agent.streaming) this.post({ type: 'delta', text: this.agent.streaming }); }
-          for (const req of this.pendingReqs.values()) this.post({ type: 'approval', ...req });
-          for (const q of this.agent.queued) this.post({ type: 'queued', id: q.id, text: q.display });
-        }
-        if (this.draft) { this.post({ type: 'restoreInput', text: this.draft }); this.draft = ''; }
-        this.sendConfig();
-        this.refreshServerModels();
-        if (!getConfig().model) this.post({ type: 'setup', ...(await this.setupState()), first: true });
-        break;
-      }
-      case 'send': {
-        let text = m.text;
-        if (m.includeContext) text += this.editorContext();
-        await this.agent.run(text, m.text);
-        await this.saveChat();
-        break;
-      }
-      case 'queue': {
-        // Typed while the agent works: delivered after the current step. If it just finished, send normally.
-        const text = m.text + (m.includeContext ? this.editorContext() : '');
-        if (!this.agent.busy) { await this.agent.run(text, m.text); await this.saveChat(); break; }
-        this.post({ type: 'queued', id: this.agent.enqueue(text, m.text), text: m.text });
-        break;
-      }
+      case 'ready': await this.onReady(); break;
+      case 'refresh': this.refresh(m.draft); break;
+      // ----- conversation -----
+      case 'send': await this.sendMessage(m.text, m.includeContext); break;
+      case 'queue': await this.queueMessage(m.text, m.includeContext); break;
       case 'unqueue': this.agent.unqueue(m.id); break;
       case 'stop': this.agent.stop(); break;
       case 'compact': if (await this.agent.compactNow((m.focus || '').trim())) await this.saveChat(); break;
       case 'new': await this.newChat(); break;
       case 'setModel': await vscode.workspace.getConfiguration(CONFIG).update('model', m.model, vscode.ConfigurationTarget.Global); break;
+      // ----- approvals -----
       case 'approve': this.resolveApproval(m.id, { decision: m.decision, feedback: m.feedback }); break;
       case 'diff': this.showDiff(m.id); break;
-      case 'open': {
-        const p = path.isAbsolute(m.path) ? m.path : path.join(getRoot(), m.path);
-        vscode.window.showTextDocument(vscode.Uri.file(p), { preview: true });
-        break;
-      }
-      // ----- setup -----
-      case 'refresh': this.refresh(m.draft); break;
+      // ----- settings -----
       case 'getSetup': this.post({ type: 'setup', ...(await this.setupState()) }); break;
-      case 'testSetup': {
-        this.post({ type: 'testResult', running: true });
-        const apiKey = m.apiKey !== undefined && m.apiKey !== '' ? m.apiKey : await this.getKey();
-        const r = await testConnection({ baseUrl: m.baseUrl, model: m.model, apiKey, headers: getConfig().extraHeaders, extraBody: getConfig().extraBody });
-        this.post({ type: 'testResult', ...r });
-        break;
-      }
-      case 'fetchModels': {
-        const apiKey = m.apiKey ? m.apiKey : await this.getKey();
-        try { this.post({ type: 'setupModels', models: await listModels({ baseUrl: m.baseUrl, apiKey, headers: getConfig().extraHeaders }) }); }
-        catch (e) { this.post({ type: 'setupModels', models: [], error: e.cause?.message || e.message }); }
-        break;
-      }
-      case 'saveSetup': {
-        const c = vscode.workspace.getConfiguration(CONFIG);
-        await c.update('baseUrl', m.baseUrl, vscode.ConfigurationTarget.Global);
-        await c.update('model', m.model, vscode.ConfigurationTarget.Global);
-        if (['ask', 'autoEdit', 'auto'].includes(m.approvalMode) && m.approvalMode !== c.get('approvalMode')) await c.update('approvalMode', m.approvalMode, vscode.ConfigurationTarget.Global);
-        // A memory preset sets both compaction sizes. "Custom" sends neither and leaves them alone.
-        const at = Number(m.compactAt), to = Number(m.compactTo);
-        if (at > 0 && to > 0 && to < at && (at !== c.get('compactAt') || to !== c.get('compactTo'))) {
-          await c.update('compactAt', at, vscode.ConfigurationTarget.Global);
-          await c.update('compactTo', to, vscode.ConfigurationTarget.Global);
-        }
-        if (m.apiKey === null) await this.context.secrets.delete(SECRET_KEY);
-        else if (m.apiKey) await this.context.secrets.store(SECRET_KEY, m.apiKey);
-        this.post({ type: 'panelClose' });
-        this.refreshServerModels();
-        break;
-      }
-      case 'openUnlock': {
-        // Only gateway-provided https URLs, and only on the user's click.
-        if (typeof m.url === 'string' && /^https:\/\//i.test(m.url)) await vscode.env.openExternal(vscode.Uri.parse(m.url));
-        break;
-      }
-      case 'openSettings': vscode.commands.executeCommand('workbench.action.openSettings', '@ext:local.oai-agent'); break;
+      case 'testSetup': await this.testSetup(m); break;
+      case 'fetchModels': await this.fetchModels(m); break;
+      case 'saveSetup': await this.saveSetup(m); break;
+      case 'openUnlock': await this.openUnlock(m.url); break;
+      case 'openSettings': vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${EXTENSION_ID}`); break;
       // ----- history -----
       case 'history': this.post({ type: 'history', items: await this.listChats() }); break;
       case 'loadChat': await this.loadChat(m.id); break;
-      case 'deleteChat': {
+      case 'deleteChat':
         await this.chats.remove(m.id);
         this.post({ type: 'history', items: await this.listChats() });
         break;
-      }
       // ----- rewind -----
       case 'revert': await this.revert(m.turn); break;
     }
+  }
+
+  /**
+   * The panel (re)loaded: VS Code recreates it when the view is moved or reloaded, and Redraw reloads
+   * it. Rebuild it from the agent's state so a running task and any waiting prompt stay reachable.
+   */
+  async onReady() {
+    if (this.agent.messages.length) {
+      this.replay();
+      this.post({ type: 'status', busy: this.agent.busy });
+      // A reply that is being written right now: show what has arrived; later text keeps appending.
+      if (typeof this.agent.streaming === 'string') {
+        this.post({ type: 'assistantStart' });
+        if (this.agent.streaming) this.post({ type: 'delta', text: this.agent.streaming });
+      }
+      for (const req of this.pendingReqs.values()) this.post({ type: 'approval', ...req });
+      for (const q of this.agent.queued) this.post({ type: 'queued', id: q.id, text: q.display });
+    }
+    if (this.draft) { this.post({ type: 'restoreInput', text: this.draft }); this.draft = ''; }
+    this.sendConfig();
+    this.refreshServerModels();
+    if (!getConfig().model) this.post({ type: 'setup', ...(await this.setupState()), first: true });
+  }
+
+  async sendMessage(text, includeContext) {
+    await this.agent.run(text + (includeContext ? this.editorContext() : ''), text);
+    await this.saveChat();
+  }
+
+  /** Typed while the agent works: delivered after the current step. If it just finished, send normally. */
+  async queueMessage(text, includeContext) {
+    if (!this.agent.busy) { await this.sendMessage(text, includeContext); return; }
+    const id = this.agent.enqueue(text + (includeContext ? this.editorContext() : ''), text);
+    this.post({ type: 'queued', id, text });
+  }
+
+  async testSetup(m) {
+    this.post({ type: 'testResult', running: true });
+    const apiKey = m.apiKey ? m.apiKey : await this.getKey();
+    const { extraHeaders, extraBody } = getConfig();
+    const r = await testConnection({ baseUrl: m.baseUrl, model: m.model, apiKey, headers: extraHeaders, extraBody });
+    this.post({ type: 'testResult', ...r });
+  }
+
+  async fetchModels(m) {
+    const apiKey = m.apiKey ? m.apiKey : await this.getKey();
+    try {
+      const models = await listModels({ baseUrl: m.baseUrl, apiKey, headers: getConfig().extraHeaders });
+      this.post({ type: 'setupModels', models });
+    } catch (e) {
+      this.post({ type: 'setupModels', models: [], error: e.cause?.message || e.message });
+    }
+  }
+
+  async saveSetup(m) {
+    const c = vscode.workspace.getConfiguration(CONFIG);
+    const save = (key, value) => c.update(key, value, vscode.ConfigurationTarget.Global);
+    await save('baseUrl', m.baseUrl);
+    await save('model', m.model);
+    if (APPROVAL_MODES.includes(m.approvalMode) && m.approvalMode !== c.get('approvalMode')) await save('approvalMode', m.approvalMode);
+    // A memory preset sets both compaction sizes. "Custom" sends neither and leaves them alone.
+    const at = Number(m.compactAt), to = Number(m.compactTo);
+    const validPreset = at > 0 && to > 0 && to < at;
+    if (validPreset && (at !== c.get('compactAt') || to !== c.get('compactTo'))) {
+      await save('compactAt', at);
+      await save('compactTo', to);
+    }
+    // null clears the key; an empty string keeps the saved one.
+    if (m.apiKey === null) await this.context.secrets.delete(SECRET_KEY);
+    else if (m.apiKey) await this.context.secrets.store(SECRET_KEY, m.apiKey);
+    this.post({ type: 'panelClose' });
+    this.refreshServerModels();
+  }
+
+  /** Opens the gateway's key-unlock page: only https URLs, and only on the user's click. */
+  async openUnlock(url) {
+    if (typeof url === 'string' && /^https:\/\//i.test(url)) await vscode.env.openExternal(vscode.Uri.parse(url));
   }
 
   async setupState() {
@@ -326,18 +347,28 @@ ${panelBody()}
     let todos = null;
     for (const m of msgs) {
       if (m.role === 'user') {
+        // Messages the user typed have a turn number; the rest were written by the agent.
         if (m._turn) this.post({ type: 'user', text: m._display || stripContext(m.content), turn: m._turn });
         else if (String(m.content).startsWith('[Summary')) this.post({ type: 'info', text: 'Earlier conversation was summarized.' });
       } else if (m.role === 'assistant') {
-        if (m.content && m.content !== 'Understood. Continuing from the summary.' && m.content !== 'Noted.') {
-          this.post({ type: 'assistantStart' }); this.post({ type: 'delta', text: m.content }); this.post({ type: 'assistantEnd' });
+        // The agent's own acknowledgements after a summary or a rewind are not shown.
+        if (m.content && m.content !== SUMMARY_ACK && m.content !== REWIND_ACK) {
+          this.post({ type: 'assistantStart' });
+          this.post({ type: 'delta', text: m.content });
+          this.post({ type: 'assistantEnd' });
         }
         for (const tc of m.tool_calls || []) {
-          let args; try { args = JSON.parse(tc.function.arguments); } catch { args = tc.function.arguments; }
+          let args;
+          try { args = JSON.parse(tc.function.arguments); } catch { args = tc.function.arguments; }
           if (tc.function.name === 'todo_write' && args && args.todos) todos = args.todos;
           this.post({ type: 'tool', id: tc.id, name: tc.function.name, args: displayArgs(args) });
-          const r = results.get(tc.id);
-          if (r !== undefined) this.post({ type: 'toolResult', id: tc.id, ok: !/^(Error:|The user denied)/.test(r), output: String(r).slice(0, 8000), denied: /^The user denied/.test(r) });
+          const result = results.get(tc.id);
+          if (result !== undefined) {
+            const text = String(result);
+            const denied = text.startsWith(DENIED_PREFIX);
+            const ok = !denied && !text.startsWith('Error:');
+            this.post({ type: 'toolResult', id: tc.id, ok, output: text.slice(0, DISPLAY_OUTPUT_CHARS), denied });
+          }
         }
       }
     }
@@ -347,10 +378,7 @@ ${panelBody()}
   async revert(turn) {
     if (this.agent.busy) { this.post({ type: 'info', text: 'Stop the agent before rewinding.' }); return; }
     const files = this.agent.changedSince(turn).map((p) => vscode.workspace.asRelativePath(p));
-    const detail = files.length
-      ? `These files will be restored to their state before that message:\n${files.slice(0, 15).join('\n')}${files.length > 15 ? `\n…and ${files.length - 15} more` : ''}\n\nChanges made by shell commands are not tracked.`
-      : 'No files were changed by the agent since that message.';
-    const ok = await vscode.window.showWarningMessage('Rewind the conversation to this message?', { modal: true, detail }, 'Rewind');
+    const ok = await vscode.window.showWarningMessage('Rewind the conversation to this message?', { modal: true, detail: rewindDetail(files) }, 'Rewind');
     if (ok !== 'Rewind') return;
     const r = await this.agent.revertTo(turn);
     this.replay();
@@ -393,6 +421,14 @@ async function activate(context) {
   );
   // Returned for the tests that run inside VS Code (test/vscode).
   return { provider };
+}
+
+/** The rewind confirmation's details: which files go back (the first few), and what isn't tracked. */
+function rewindDetail(files) {
+  if (!files.length) return 'No files were changed by the agent since that message.';
+  const MAX_FILES_LISTED = 15;
+  const more = files.length > MAX_FILES_LISTED ? `\n…and ${files.length - MAX_FILES_LISTED} more` : '';
+  return `These files will be restored to their state before that message:\n${files.slice(0, MAX_FILES_LISTED).join('\n')}${more}\n\nChanges made by shell commands are not tracked.`;
 }
 
 let activeProvider = null;

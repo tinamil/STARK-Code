@@ -5,6 +5,11 @@ const { spawn, execFileSync } = require('child_process');
 const textfile = require('./textfile');
 const { resolveShell, powerShellArgs, decodeCliXml } = require('./shell');
 
+const explanationParam = (what) => ({ type: 'string', description: `One short sentence for the user: what this ${what} does and why. Shown in the approval prompt.` });
+const MAX_OUTPUT_CHARS = 5e6;    // command output kept in memory is cut back to the last
+const KEEP_OUTPUT_CHARS = 2e6;   // KEEP_OUTPUT_CHARS once it passes MAX_OUTPUT_CHARS
+const ANSI_ESCAPE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+
 const SKIP_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', '.next', '__pycache__', '.venv', 'venv', 'target', '.idea']);
 
 // ---------- helpers ----------
@@ -22,10 +27,13 @@ function truncate(s, max) {
   const head = Math.floor(max * 0.6), tail = max - head;
   return `${s.slice(0, head)}\n\n... [${s.length - max} characters truncated] ...\n\n${s.slice(-tail)}`;
 }
-function isBinary(buf) {
-  const n = Math.min(buf.length, 8000);
-  for (let i = 0; i < n; i++) if (buf[i] === 0) return true;
-  return false;
+/** Rough plain text from HTML: drops scripts and styles, keeps line breaks, decodes common entities. */
+function htmlToText(t) {
+  return t.replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>|<\/(p|div|li|h\d|tr)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n');
 }
 function globToRegex(glob) {
   let re = '', i = 0;
@@ -128,7 +136,7 @@ const TOOLS = [
     description: 'Create a new file or completely overwrite an existing one. Creates parent directories. Prefer edit_file for modifying existing files.',
     parameters: { type: 'object', properties: {
       path: { type: 'string' }, content: { type: 'string', description: 'Full file content' },
-      explanation: { type: 'string', description: 'One short sentence for the user: what this change does and why. Shown in the approval prompt.' },
+      explanation: explanationParam('change'),
     }, required: ['path', 'content'] },
     async prepare(a, ctx) {
       const p = resolvePath(ctx.root, a.path);
@@ -144,8 +152,8 @@ const TOOLS = [
     async run(a, ctx, prep) {
       const w = await ctx.io.writeText(prep.path, prep.newContent, prep.encoding);
       ctx.readFiles.add(prep.path);
-      if (w && w.savedUserChanges) return `Wrote ${prep.newContent.split('\n').length} lines to ${rel(ctx.root, prep.path)} (the file had unsaved changes in the editor; they were saved too)`;
-      return `Wrote ${prep.newContent.split('\n').length} lines to ${rel(ctx.root, prep.path)}`;
+      const wrote = `Wrote ${prep.newContent.split('\n').length} lines to ${rel(ctx.root, prep.path)}`;
+      return w && w.savedUserChanges ? `${wrote} (the file had unsaved changes in the editor; they were saved too)` : wrote;
     },
   },
   {
@@ -156,7 +164,7 @@ const TOOLS = [
       old_string: { type: 'string', description: 'Exact text to replace (no line-number prefixes)' },
       new_string: { type: 'string', description: 'Replacement text' },
       replace_all: { type: 'boolean', description: 'Replace every occurrence' },
-      explanation: { type: 'string', description: 'One short sentence for the user: what this change does and why. Shown in the approval prompt.' },
+      explanation: explanationParam('change'),
     }, required: ['path', 'old_string', 'new_string'] },
     async prepare(a, ctx) {
       const p = resolvePath(ctx.root, a.path);
@@ -258,7 +266,7 @@ const TOOLS = [
           if (lines.length > max) break;
           if (fre && !fre.test(path.basename(f))) continue;
           let buf; try { buf = await fsp.readFile(f); } catch { continue; }
-          if (buf.length > 2e6 || isBinary(buf)) continue;
+          if (buf.length > 2e6 || textfile.isBinary(buf)) continue;
           const ls = buf.toString('utf8').split(/\r?\n/);
           for (let i = 0; i < ls.length; i++) {
             if (re.test(ls[i])) {
@@ -280,7 +288,7 @@ const TOOLS = [
       command: { type: 'string' },
       cwd: { type: 'string', description: 'Working directory (default: workspace root)' },
       timeout_ms: { type: 'integer', description: 'Timeout in ms (default from settings)' },
-      explanation: { type: 'string', description: 'One short sentence for the user: what this command does and why. Shown in the approval prompt.' },
+      explanation: explanationParam('command'),
     }, required: ['command'] },
     async prepare(a, ctx) { return { summary: a.command, command: a.command }; },
     async run(a, ctx) {
@@ -297,8 +305,23 @@ const TOOLS = [
           ? spawn(sh.exe, powerShellArgs(a.command), opts)
           : spawn(a.command, { ...opts, shell: sh.exe || true });
         let out = '', timedOut = false, done = false, graceTimer = null;
-        const onData = (d) => { const s = d.toString(); out += s; ctx.log && ctx.log(s); ctx.progress && ctx.progress(sh.kind === 'powershell' ? decodeCliXml(s) : s); if (out.length > 5e6) out = out.slice(-2e6); };
+        const onData = (d) => {
+          const s = d.toString();
+          out += s;
+          if (out.length > MAX_OUTPUT_CHARS) out = out.slice(-KEEP_OUTPUT_CHARS);
+          ctx.log && ctx.log(s);
+          ctx.progress && ctx.progress(sh.kind === 'powershell' ? decodeCliXml(s) : s);
+        };
         child.stdout.on('data', onData); child.stderr.on('data', onData);
+        const finish = (code, extra) => {
+          if (done) return; done = true;
+          clearTimeout(timer); clearTimeout(graceTimer); ctx.signal && ctx.signal.removeEventListener('abort', onAbort);
+          let clean = out.replace(ANSI_ESCAPE, '');
+          if (sh.kind === 'powershell') clean = decodeCliXml(clean);
+          let status = timedOut ? `Timed out after ${timeout}ms (process killed)` : ctx.signal && ctx.signal.aborted ? 'Interrupted by user' : `Exit code: ${code}`;
+          if (extra) status += ` (${extra})`;
+          resolve(`${status}\n${clean.trim() ? clean : '(no output)'}`);
+        };
         // A process the command started in the background (a server, a watcher, Start-Process) can keep
         // the output pipes open after the command itself has ended or been killed, and "close" then
         // never comes. So don't wait for the pipes forever: give up on them shortly after the command
@@ -315,15 +338,6 @@ const TOOLS = [
           if (timedOut || (ctx.signal && ctx.signal.aborted)) return;   // already letting go
           graceTimer = setTimeout(() => letGo(code, 'still running in the background: a process it started'), EXIT_GRACE_MS);
         });
-        const finish = (code, extra) => {
-          if (done) return; done = true;
-          clearTimeout(timer); clearTimeout(graceTimer); ctx.signal && ctx.signal.removeEventListener('abort', onAbort);
-          let clean = out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
-          if (sh.kind === 'powershell') clean = decodeCliXml(clean);
-          let status = timedOut ? `Timed out after ${timeout}ms (process killed)` : ctx.signal && ctx.signal.aborted ? 'Interrupted by user' : `Exit code: ${code}`;
-          if (extra) status += ` (${extra})`;
-          resolve(`${status}\n${clean.trim() ? clean : '(no output)'}`);
-        };
         child.on('error', (e) => finish(-1, String(e)));
         child.on('close', (code) => finish(code));
       });
@@ -350,13 +364,7 @@ const TOOLS = [
       }
       if (cut) res.body.cancel().catch(() => {});
       let t = Buffer.concat(chunks).subarray(0, MAX).toString('utf8') + (cut ? '\n\n[Page cut off at 2 MB]' : '');
-      if (type.includes('html')) {
-        t = t.replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, '')
-          .replace(/<br\s*\/?>|<\/(p|div|li|h\d|tr)>/gi, '\n')
-          .replace(/<[^>]+>/g, '')
-          .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-          .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n');
-      }
+      if (type.includes('html')) t = htmlToText(t);
       return `HTTP ${res.status}\n${t.trim()}`;
     },
   },

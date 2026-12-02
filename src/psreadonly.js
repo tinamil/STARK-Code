@@ -6,11 +6,11 @@ const { spawn, execFileSync } = require('child_process');
 const path = require('path');
 const os = require('os');
 
-// Runs inside PowerShell 5.1+ / 7+. Reads the script from $env:OAI_PS_SRC (base64 UTF-8), parses it,
+// Runs inside PowerShell 5.1+ / 7+. Reads the script from $env:STARK_PS_SRC (base64 UTF-8), parses it,
 // and prints a JSON summary of the syntax tree. It does not execute the script.
 const ANALYZER = String.raw`
 $ErrorActionPreference = 'Stop'
-$src = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:OAI_PS_SRC))
+$src = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:STARK_PS_SRC))
 $tokens = $null; $errs = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseInput($src, [ref]$tokens, [ref]$errs)
 $commands = New-Object System.Collections.ArrayList
@@ -214,7 +214,7 @@ function analyze(script, timeoutMs = 8000) {
   return new Promise((resolve) => {
     const encoded = Buffer.from(ANALYZER, 'utf16le').toString('base64');
     const child = spawn(exe, ['-NoProfile', '-NonInteractive', '-NoLogo', '-EncodedCommand', encoded], {
-      env: { ...process.env, OAI_PS_SRC: Buffer.from(script, 'utf8').toString('base64') },
+      env: { ...process.env, STARK_PS_SRC: Buffer.from(script, 'utf8').toString('base64') },
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     });
     let out = '';

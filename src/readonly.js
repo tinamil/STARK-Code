@@ -30,6 +30,8 @@ const GIT_READ = {
   branch: 'list', tag: 'list', remote: 'list', stash: 'stash-list', config: 'config-get',
 };
 const GIT_LIST_FLAGS = new Set(['-a', '--all', '-r', '--remotes', '-l', '--list', '-v', '-vv', '--verbose', '--show-current', '--merged', '--no-merged', '--contains', '--sort', '-n']);
+const GIT_CONFIG_READ_FLAGS = new Set(['--get', '--get-all', '--list', '-l']);
+const GIT_CONFIG_FLAGS = new Set([...GIT_CONFIG_READ_FLAGS, '--show-origin', '--local', '--global']);
 
 // `<tool> --version` style checks.
 const VERSION_TOOLS = new Set(['node', 'npm', 'npx', 'pnpm', 'yarn', 'python', 'python3', 'py', 'pip', 'pip3', 'git', 'dotnet', 'java', 'javac', 'tsc', 'go', 'cargo', 'rustc', 'deno', 'bun', 'code', 'pwsh', 'powershell']);
@@ -122,7 +124,12 @@ function classify(command, { root, cwd = root } = {}) {
       return { ok: false, reason: `git ${sub} that may modify refs` };
     }
     if (rule === 'stash-list') return rest[0] === 'list' ? { ok: true } : { ok: false, reason: 'git stash that modifies the stash' };
-    if (rule === 'config-get') return rest.length && rest.every((a) => ['--get', '--get-all', '--list', '-l', '--show-origin', '--local', '--global'].includes(a) || !a.startsWith('-')) && rest.some((a) => /^(--get|--get-all|--list|-l)$/.test(a)) ? { ok: true } : { ok: false, reason: 'git config that may write' };
+    if (rule === 'config-get') {
+      // Only reads: every flag is a known read flag, and at least one of them says read.
+      const knownFlags = rest.every((a) => GIT_CONFIG_FLAGS.has(a) || !a.startsWith('-'));
+      const reads = rest.some((a) => GIT_CONFIG_READ_FLAGS.has(a));
+      return rest.length && knownFlags && reads ? { ok: true } : { ok: false, reason: 'git config that may write' };
+    }
   }
 
   if (name === 'find') {

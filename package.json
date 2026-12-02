@@ -3,7 +3,7 @@
   "displayName": "STARK Code",
   "description": "Coding agent for VS Code that works with the STARK API gateway and other OpenAI-compatible endpoints.",
   "publisher": "local",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "license": "MIT",
   "engines": {
     "vscode": "^1.85.0"
@@ -92,7 +92,7 @@
         "starkCode.compactAt": {
           "type": "number",
           "default": 50000,
-          "description": "Summarize the oldest steps when the conversation passes this many tokens. Lower = fewer tokens per step but the agent re-reads files more often. Never exceeds 70% of the context window."
+          "description": "Summarize the oldest steps when the conversation passes this many tokens. Lower = fewer tokens per step but the agent re-reads files more often. Never exceeds 70% of the context window (or of the gateway's per-minute token limit); a larger value means 'as large as allowed'."
         },
         "starkCode.compactTo": {
           "type": "number",

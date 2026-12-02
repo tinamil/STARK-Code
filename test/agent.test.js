@@ -307,6 +307,13 @@ test('compaction marks: defaults, window cap, and low mark below high', () => {
   assert.deepStrictEqual(agent.compactionMarks(cfg), { window: 1000000, high: 50000, low: 10000 });
   assert.deepStrictEqual(agent.compactionMarks({ ...cfg, contextWindow: 32000 }), { window: 32000, high: 22400, low: 10000 });
   assert.deepStrictEqual(agent.compactionMarks({ ...cfg, compactAt: 200000, compactTo: 150000 }), { window: 1000000, high: 200000, low: 100000 });
+  // A high mark lowered by the window lowers the low mark in proportion.
+  assert.deepStrictEqual(agent.compactionMarks({ ...cfg, contextWindow: 128000, compactAt: 150000, compactTo: 30000 }), { window: 128000, high: 89600, low: 17920 });
+  // The Maximum preset: 70% of the window, a quarter of that kept.
+  const max = { ...cfg, compactAt: 100000000, compactTo: 25000000 };
+  assert.deepStrictEqual(agent.compactionMarks(max), { window: 1000000, high: 700000, low: 175000 });
+  agent.updateLimits({ tokensLimit: 500000 });   // STARK's default tokens-per-minute limit
+  assert.deepStrictEqual(agent.compactionMarks(max), { window: 450000, high: 315000, low: 78750 });
 });
 
 test('trimming: repeated reads, reads of since-changed files, and old large output', async () => {

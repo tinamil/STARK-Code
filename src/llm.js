@@ -52,12 +52,17 @@ function parseRetryAfter(v) {
   return Number.isNaN(d) ? undefined : Math.max(0, (d - Date.now()) / 1000);
 }
 
+/** The Authorization header (when there is a key) plus any configured extra headers. */
+function authHeaders(apiKey, headers = {}) {
+  return { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), ...headers };
+}
+
 async function post(url, body, { apiKey, headers = {}, signal }) {
   let res;
   try {
     res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), ...headers },
+      headers: { 'Content-Type': 'application/json', ...authHeaders(apiKey, headers) },
       body: JSON.stringify(body),
       signal,
     });
@@ -194,7 +199,7 @@ async function streamChat(opts) {
 /** Returns [{id, tools}] where tools is true/false if the server reports capabilities, else undefined. */
 async function listModels({ baseUrl, apiKey, headers = {} }) {
   const url = baseUrl.replace(/\/+$/, '') + '/models';
-  const res = await fetch(url, { headers: { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), ...headers }, signal: AbortSignal.timeout(15000) });
+  const res = await fetch(url, { headers: authHeaders(apiKey, headers), signal: AbortSignal.timeout(15000) });
   if (!res.ok) {
     const t = await res.text().catch(() => '');
     throw (res.status === 401 && lockedKeyError(t)) || new Error(`HTTP ${res.status}`);
@@ -207,13 +212,18 @@ async function listModels({ baseUrl, apiKey, headers = {} }) {
   })).filter((m) => m.id).sort((a, b) => a.id.localeCompare(b.id));
 }
 
+// A tiny tool-calling exchange used to check that a model can call tools and take a tool result back.
+const PROBE_PROMPT = { role: 'user', content: 'Call the get_weather tool for the city "Paris". Respond only with the tool call.' };
+const PROBE_TOOLS = [{ type: 'function', function: { name: 'get_weather', description: 'Get weather for a city', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } } }];
+const PROBE_TIMEOUT_MS = 90000;
+
 async function probeTools(opts) {
   const t0 = Date.now();
   const r = await streamChat({
     ...opts,
-    messages: [{ role: 'user', content: 'Call the get_weather tool for the city "Paris". Respond only with the tool call.' }],
-    tools: [{ type: 'function', function: { name: 'get_weather', description: 'Get weather for a city', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } } }],
-    signal: AbortSignal.timeout(90000),
+    messages: [PROBE_PROMPT],
+    tools: PROBE_TOOLS,
+    signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
   });
   const tc = r.toolCalls[0];
   let ok = false;
@@ -228,12 +238,12 @@ async function probeTools(opts) {
     const r2 = await streamChat({
       ...opts,
       messages: [
-        { role: 'user', content: 'Call the get_weather tool for the city "Paris". Respond only with the tool call.' },
+        PROBE_PROMPT,
         { role: 'assistant', ...(r.content ? { content: r.content } : {}), tool_calls: r.toolCalls },
         ...r.toolCalls.map((c) => ({ role: 'tool', tool_call_id: c.id, content: c.id === tc.id ? 'Sunny, 21°C' : 'n/a' })),
       ],
-      tools: [{ type: 'function', function: { name: 'get_weather', description: 'Get weather for a city', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } } }],
-      signal: AbortSignal.timeout(90000),
+      tools: PROBE_TOOLS,
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
     res.roundTrip = !!(r2.content || r2.toolCalls.length);
     if (!res.roundTrip) res.roundTripError = 'the model returned an empty reply after the tool result';
@@ -242,6 +252,12 @@ async function probeTools(opts) {
   }
   res.ok = res.roundTrip;
   return res;
+}
+
+/** The test result when the key is locked: the lock message, worded for the Settings test, and the unlock link. */
+function lockedResult(e, lines, models) {
+  lines.push(`✗ ${e.message.replace(/, then send "continue"\./, ', then test again.')}`);
+  return { ok: false, lines, models, unlockUrl: e.unlockUrl };
 }
 
 /** Checks reachability, chat, and tool calling. Returns { ok, lines, models, unlockUrl? }. */
@@ -256,7 +272,7 @@ async function testConnection(opts) {
     if (opts.model && models.length && !m) lines.push(`⚠ "${opts.model}" is not in the server's model list`);
     if (m && m.tools === false) lines.push(`⚠ The server says "${opts.model}" does not support tool calling`);
   } catch (e) {
-    if (e.code === 'key_locked') { lines.push(`✗ ${e.message.replace(/, then send "continue"\./, ', then test again.')}`); return { ok: false, lines, models, unlockUrl: e.unlockUrl }; }
+    if (e.code === 'key_locked') return lockedResult(e, lines, models);
     lines.push(`• Could not list models (${e.cause?.message || e.message}). Some servers don't support this.`);
   }
   if (!opts.model) { lines.push('✗ No model set'); return { ok: false, lines, models }; }
@@ -273,13 +289,15 @@ async function testConnection(opts) {
       } else lines.push(`✗ Tool calling failed via ${ep}: the model ${p.why}.`);
     }
     if (meta.creditsRemaining !== undefined) lines.push(`• Credits today: ${meta.creditsRemaining}${meta.creditsLimit !== undefined ? ` / ${meta.creditsLimit}` : ''} remaining`);
-    if (meta.tokensLimit !== undefined || meta.requestsLimit !== undefined) {
-      lines.push(`• Rate limits: ${[meta.tokensLimit !== undefined ? `${meta.tokensLimit.toLocaleString('en-US')} tokens/minute` : '', meta.requestsLimit !== undefined ? `${meta.requestsLimit} requests/minute` : ''].filter(Boolean).join(', ')}`);
-    }
+    const rates = [
+      meta.tokensLimit !== undefined && `${meta.tokensLimit.toLocaleString('en-US')} tokens/minute`,
+      meta.requestsLimit !== undefined && `${meta.requestsLimit} requests/minute`,
+    ].filter(Boolean);
+    if (rates.length) lines.push(`• Rate limits: ${rates.join(', ')}`);
     if (meta.keyExpiringSoon) lines.push(`⚠ API key expires ${meta.keyExpiresAt || 'within 7 days'}`);
     return { ok: p.ok, lines, models };
   } catch (e) {
-    if (e.code === 'key_locked') { lines.push(`✗ ${e.message.replace(/, then send "continue"\./, ', then test again.')}`); return { ok: false, lines, models, unlockUrl: e.unlockUrl }; }
+    if (e.code === 'key_locked') return lockedResult(e, lines, models);
     lines.push(`✗ Request to ${ep} failed: ${e.message}`);
     return { ok: false, lines, models };
   }
