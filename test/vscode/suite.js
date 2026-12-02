@@ -1,6 +1,6 @@
 // Runs inside VS Code's extension host. Exercises the parts that need the real VS Code API:
 // activation, commands, settings, the secret store, the panel host, edits through the editor,
-// approvals from the keyboard commands, panel-reload replay and saved chats.
+// approvals from the keyboard commands, Redraw (panel reload) replay and saved chats.
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -61,6 +61,10 @@ exports.run = async function run() {
     assert.strictEqual(vscode.workspace.getConfiguration('oaiAgent').inspect('commandTimeoutMs').globalValue, undefined, 'the old setting is removed');
   });
 
+  test('Settings shows the installed version', async () => {
+    assert.strictEqual((await provider.setupState()).version, require('../../package.json').version);
+  });
+
   test('setup: settings are saved, the key goes to the secret store, the connection test runs', async () => {
     await provider.onMessage({ type: 'saveSetup', baseUrl: srv.base, model: 'test-model', apiKey: 'secret-key-123', approvalMode: 'autoEdit', compactAt: 150000, compactTo: 30000 });
     await until(() => vscode.workspace.getConfiguration('starkCode').get('compactTo') === 30000, 'the memory preset');
@@ -108,10 +112,17 @@ exports.run = async function run() {
     await until(() => provider.pending.size === 1, 'the approval prompt');
     assert.strictEqual(lastOf('approval').summary, 'Create new.txt (+1 −0)');
     assert.ok(!fs.existsSync(path.join(root, 'new.txt')), 'nothing is written before approval');
-    // The panel reloads while the prompt is waiting.
+    // The chat is already in History while the run waits, in case VS Code is closed now.
+    await until(async () => {
+      const saved = await provider.chats.load(provider.agent.chatId).catch(() => null);
+      return saved && saved.messages.some((x) => x.role === 'user' && String(x.content).includes('create new.txt'));
+    }, 'the chat to be saved mid-run');
+    // Redraw while the prompt is waiting: the real page is thrown away, reloads, and is rebuilt.
     posts.length = 0;
-    await provider.onMessage({ type: 'ready' });
+    await provider.onMessage({ type: 'refresh', draft: 'half typed' });
+    await until(() => posts.some((p) => p.type === 'config'), 'the redrawn panel to load');
     const types = posts.map((p) => p.type);
+    assert.strictEqual(lastOf('restoreInput').text, 'half typed', 'the draft is kept');
     assert.strictEqual(types[0], 'clear');
     for (const t of ['user', 'tool', 'status', 'approval', 'config']) assert.ok(types.includes(t), `replay includes ${t}`);
     assert.strictEqual(lastOf('status').busy, true);

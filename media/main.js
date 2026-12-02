@@ -92,6 +92,8 @@
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
   });
   $('btnNew').onclick = () => vscode.postMessage({ type: 'new' });
+  // Rebuilds the panel from the conversation, for when the display gets out of step. Keeps the draft.
+  $('btnRefresh').onclick = () => vscode.postMessage({ type: 'refresh', draft: input.value });
   $('btnCompact').onclick = () => { if (!busy) vscode.postMessage({ type: 'compact', focus: '' }); };
   $('btnSetup').onclick = () => (panel.dataset.kind === 'setup' && !panel.hidden) ? closePanel() : vscode.postMessage({ type: 'getSetup' });
   $('btnHistory').onclick = () => (panel.dataset.kind === 'history' && !panel.hidden) ? closePanel() : vscode.postMessage({ type: 'history' });
@@ -190,7 +192,7 @@
   }
   function showSetup(m) {
     panel.dataset.kind = 'setup'; panel.hidden = false;
-    panel.innerHTML = `<div class="ptitle">${m.first ? 'Welcome. Connect a model to get started.' : 'Connection'}</div>
+    panel.innerHTML = `<div class="ptitle">${m.first ? 'Welcome. Connect a model to get started.' : 'Settings'}${m.version ? `<span class="ver">STARK Code v${esc(m.version)}</span>` : ''}</div>
       <label>Base URL<input id="sBase" value="${esc(m.baseUrl || '')}" placeholder="https://api.genai.mil/v1"></label>
       <label>API key<input id="sKey" type="password" placeholder="${m.hasKey ? '•••••• (saved, leave blank to keep)' : 'optional for local servers'}"></label>
       <div class="field"><label for="sModel">Model</label>
@@ -248,7 +250,8 @@
   // ---------- model picker (in-panel list; native <datalist> popups are mispositioned in webviews) ----------
   const combo = { models: [], shown: [], active: -1, all: true, state: 'idle', error: '', load: null };
   function sortedModels() {
-    return combo.models.slice().sort((a, b) => ((a.tools === false) - (b.tools === false)) || a.id.localeCompare(b.id));
+    // Models the server says can't call tools are left out: the agent can't work with them.
+    return combo.models.filter((m) => m.tools !== false).sort((a, b) => a.id.localeCompare(b.id));
   }
   function openList(showAll) {
     if (!$('sModel')) return;
@@ -290,7 +293,10 @@
     else if (combo.error) { h.className = 'hint bad'; h.textContent = `Could not load models: ${combo.error}`; }
     else if (m && m.tools === false) { h.className = 'hint bad'; h.textContent = 'The server says this model does not support tool calling. The agent needs it.'; }
     else if (id && combo.models.length && !m) { h.className = 'hint warn'; h.textContent = 'Not in the server\'s model list.'; }
-    else h.textContent = combo.models.length ? `${combo.models.length} models available` : '';
+    else {
+      const hidden = combo.models.filter((x) => x.tools === false).length;
+      h.textContent = combo.models.length ? `${combo.models.length - hidden} models available${hidden ? ` (${hidden} without tool support hidden)` : ''}` : '';
+    }
   }
   function showHistory(items) {
     panel.dataset.kind = 'history'; panel.hidden = false;
@@ -472,7 +478,7 @@
         if (tip) { limitsTip = tip; $('usage').title = tip; }
         if (x.keyExpiringSoon && !expiryWarned) {
           expiryWarned = true;
-          add('info warn', esc(`⚠ Your API key expires ${x.keyExpiresAt ? new Date(x.keyExpiresAt).toLocaleString() : 'within 7 days'}. Renew it, then update it under Setup.`));
+          add('info warn', esc(`⚠ Your API key expires ${x.keyExpiresAt ? new Date(x.keyExpiresAt).toLocaleString() : 'within 7 days'}. Renew it, then update it under Settings.`));
         }
         break;
       }

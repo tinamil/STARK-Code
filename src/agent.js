@@ -111,8 +111,24 @@ class Agent {
     this.checkpoints = d.checkpoints || []; this.turnCounter = d.turnCounter || 0;
     this.pinned = d.pinned || { requests: [], todos: null };
     this.title = d.title && d.title !== '(untitled)' ? d.title : '';
+    this.closeUnfinishedToolCalls();
     // Refresh the system prompt (environment/date/project instructions may have changed).
     if (this.messages[0] && this.messages[0].role === 'system') this.messages[0].content = buildSystemPrompt(this.getRoot(), this.getConfig());
+  }
+
+  /**
+   * A chat saved mid-run (VS Code closed, or crashed) can end with tool calls that never got a result.
+   * The API rejects that, so give each one a result saying it did not finish.
+   */
+  closeUnfinishedToolCalls() {
+    const answered = new Set(this.messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const m = this.messages[i];
+      if (m.role !== 'assistant' || !m.tool_calls) continue;
+      const missing = m.tool_calls.filter((tc) => !answered.has(tc.id));
+      // Results go right after their assistant message, before anything that followed it.
+      this.messages.splice(i + 1, 0, ...missing.map((tc) => ({ role: 'tool', tool_call_id: tc.id, content: 'Did not finish: VS Code was closed while this was running or waiting for approval.' })));
+    }
   }
 
   /** Files changed since (and including) the given user turn. */

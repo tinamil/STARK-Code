@@ -27,6 +27,16 @@ ui('sending: Enter sends, /compact is a command, model dropdown shows names', as
     { type: 'send', text: 'please /compact this', includeContext: true }, { type: 'setModel', model: 'model-b' }]);
 });
 
+ui('header icons: each has a name; Redraw keeps the draft', async ({ page, sent }) => {
+  for (const [id, name] of [['btnNew', 'New chat'], ['btnRefresh', 'Redraw the panel'], ['btnHistory', 'Past chats'], ['btnSetup', 'Settings']]) {
+    assert.strictEqual(await page.getAttribute(`#${id}`, 'aria-label'), name);
+    assert.strictEqual(await page.locator(`#${id} svg`).count(), 1);
+  }
+  await page.fill('#input', 'half typed');
+  await page.click('#btnRefresh');
+  assert.deepStrictEqual(await sent(), [{ type: 'refresh', draft: 'half typed' }]);
+});
+
 ui('approval card: Allow is focused; Enter allows, Esc denies, feedback denies with a message', async ({ page, send, sent }) => {
   await page.focus('#input');
   await send(tool('a')); await send(approval('a'));
@@ -120,12 +130,14 @@ ui('streaming text renders markdown safely; a bad message is reported and later 
 });
 
 ui('setup: model picker lists names under the field, filters, and is keyboard driven', async ({ page, send, sent }) => {
-  await send({ type: 'setup', baseUrl: 'https://x/v1', model: '', hasKey: true, compactAt: 50000, compactTo: 10000, approvalMode: 'ask' });
+  await send({ type: 'setup', baseUrl: 'https://x/v1', model: '', hasKey: true, compactAt: 50000, compactTo: 10000, approvalMode: 'ask', version: '9.8.7' });
+  assert.strictEqual(await page.textContent('#panel .ver'), 'STARK Code v9.8.7');
   assert.strictEqual(await page.inputValue('#sMem'), 'standard');
   assert.strictEqual(await page.locator('#sMem option').count(), 3, 'no Custom entry when a preset matches');
   await send({ type: 'setupModels', models: [{ id: 'gemini-flash', tools: false }, { id: 'gemini-flash-withtools', tools: true }, { id: 'gemini-lite-withtools', tools: true }] });
   await page.click('#sModel');
-  assert.deepStrictEqual(await page.$$eval('#sList .cname', (o) => o.map((x) => x.textContent)), ['gemini-flash-withtools', 'gemini-lite-withtools', 'gemini-flash']);
+  assert.deepStrictEqual(await page.$$eval('#sList .cname', (o) => o.map((x) => x.textContent)), ['gemini-flash-withtools', 'gemini-lite-withtools'], 'models without tool support are hidden');
+  assert.strictEqual(await page.textContent('#sHint'), '2 models available (1 without tool support hidden)');
   const field = await page.locator('#sModel').boundingBox(), list = await page.locator('#sList').boundingBox();
   assert.ok(list.y >= field.y + field.height - 1 && Math.abs(list.x - field.x) < 4, 'the list sits directly under the field');
   await page.type('#sModel', 'lite');

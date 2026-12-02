@@ -87,6 +87,10 @@ function runProcess(cmd, args, opts, signal) {
     child.on('close', (code) => { signal && signal.removeEventListener('abort', onAbort); resolve({ code, out, err }); });
   });
 }
+// How long to keep reading output after the command exits, and after Stop or a timeout, before
+// letting go of output pipes that a background process is still holding open.
+const EXIT_GRACE_MS = 1000;
+const STOP_GRACE_MS = 1000;
 function killTree(child) {
   try {
     if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
@@ -292,15 +296,28 @@ const TOOLS = [
         const child = sh.kind === 'powershell'
           ? spawn(sh.exe, powerShellArgs(a.command), opts)
           : spawn(a.command, { ...opts, shell: sh.exe || true });
-        let out = '', timedOut = false, done = false;
+        let out = '', timedOut = false, done = false, graceTimer = null;
         const onData = (d) => { const s = d.toString(); out += s; ctx.log && ctx.log(s); ctx.progress && ctx.progress(sh.kind === 'powershell' ? decodeCliXml(s) : s); if (out.length > 5e6) out = out.slice(-2e6); };
         child.stdout.on('data', onData); child.stderr.on('data', onData);
-        const timer = setTimeout(() => { timedOut = true; killTree(child); }, timeout);
-        const onAbort = () => killTree(child);
+        // A process the command started in the background (a server, a watcher, Start-Process) can keep
+        // the output pipes open after the command itself has ended or been killed, and "close" then
+        // never comes. So don't wait for the pipes forever: give up on them shortly after the command
+        // exits, or after it is stopped or times out, and let go of them.
+        const letGo = (code, extra) => {
+          try { child.stdout.destroy(); child.stderr.destroy(); child.unref(); } catch { /* already gone */ }
+          finish(code, extra);
+        };
+        const stopNow = () => { killTree(child); clearTimeout(graceTimer); graceTimer = setTimeout(() => letGo(null), STOP_GRACE_MS); };
+        const timer = setTimeout(() => { timedOut = true; stopNow(); }, timeout);
+        const onAbort = () => stopNow();
         ctx.signal && ctx.signal.addEventListener('abort', onAbort, { once: true });
+        child.on('exit', (code) => {
+          if (timedOut || (ctx.signal && ctx.signal.aborted)) return;   // already letting go
+          graceTimer = setTimeout(() => letGo(code, 'still running in the background: a process it started'), EXIT_GRACE_MS);
+        });
         const finish = (code, extra) => {
           if (done) return; done = true;
-          clearTimeout(timer); ctx.signal && ctx.signal.removeEventListener('abort', onAbort);
+          clearTimeout(timer); clearTimeout(graceTimer); ctx.signal && ctx.signal.removeEventListener('abort', onAbort);
           let clean = out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
           if (sh.kind === 'powershell') clean = decodeCliXml(clean);
           let status = timedOut ? `Timed out after ${timeout}ms (process killed)` : ctx.signal && ctx.signal.aborted ? 'Interrupted by user' : `Exit code: ${code}`;

@@ -9,7 +9,7 @@ Download the `.vsix` from [Releases](https://github.com/tinamil/STARK-Code/relea
 Or use the Extensions view: `...` menu → **Install from VSIX...**
 
 ## Setup
-Open the robot icon in the left sidebar. On first run the **Setup** panel opens: enter the base URL, key and model, then click **Test connection**. The test checks that the server is reachable, that chat works and that tool calling works. The key is stored in VS Code SecretStorage.
+Open the robot icon in the left sidebar. On first run the **Settings** panel opens: enter the base URL, key and model, then click **Test connection**. The test checks that the server is reachable, that chat works and that tool calling works. The key is stored in VS Code SecretStorage.
 
 Switch models from the dropdown at the top. It lists models the server reports plus `starkCode.models`.
 
@@ -17,13 +17,15 @@ Switch models from the dropdown at the top. It lists models the server reports p
 If you lose the panel (for example after closing the side bar it was docked in), click **STARK Code** in the status bar, press Ctrl+Alt+S, or run **STARK Code: Open Chat** from the Command Palette.
 
 ## Settings
-Setup covers the connection, conversation memory and approvals. **All settings** opens the rest (context window, shell, timeouts and so on) in VS Code Settings under `starkCode.*`. Settings saved as `oaiAgent.*` by versions before 0.14.0 are moved to the new names automatically.
+The icons at the top of the panel are New chat, Redraw, History and Settings. **Redraw** rebuilds the panel from the conversation if the display ever gets out of step; the conversation, any waiting prompt and your draft are kept.
+
+The **Settings** panel (gear icon) shows the installed version at the top right, and covers the connection, conversation memory and approvals. **All settings** opens the rest (context window, shell, timeouts and so on) in VS Code Settings under `starkCode.*`. Settings saved as `oaiAgent.*` by versions before 0.14.0 are moved to the new names automatically.
 
 ## Tools
 read_file, write_file, edit_file, list_dir, glob, grep (uses VS Code's bundled ripgrep), run_command, web_fetch, todo_write.
 
 ## Context size
-The agent keeps the conversation small as it works. When it passes `starkCode.compactAt` (default 50,000 tokens), the oldest steps are summarized and the conversation drops to about `starkCode.compactTo` (default 10,000): the system prompt, a summary, and the most recent steps. Each step resends the conversation, so this keeps every step cheap against the daily budget. The trade-off is that the agent re-reads files whose contents were summarized away. Raise both settings for more memory, or lower them for fewer tokens. **Conversation memory** in the Setup panel sets both at once: Small (25k down to 5k), Standard (50k down to 10k) or Large (150k down to 30k).
+The agent keeps the conversation small as it works. When it passes `starkCode.compactAt` (default 50,000 tokens), the oldest steps are summarized and the conversation drops to about `starkCode.compactTo` (default 10,000): the system prompt, a summary, and the most recent steps. Each step resends the conversation, so this keeps every step cheap against the daily budget. The trade-off is that the agent re-reads files whose contents were summarized away. Raise both settings for more memory, or lower them for fewer tokens. **Conversation memory** in the Settings panel sets both at once: Small (25k down to 5k), Standard (50k down to 10k) or Large (150k down to 30k).
 
 Before summarizing, the agent first frees space without a model call: it removes file contents that were read again later or changed since, and trims large output from older steps. Often that is enough. When it does summarize, your requests (word for word), the list of files it changed and the current task list are kept exactly by the extension; the model only summarizes the rest. Sizes are measured with the gateway's real token counts once the first reply arrives.
 
@@ -35,17 +37,17 @@ The window is also capped at about 90% of the gateway's tokens-per-minute limit 
 Type `/compact` (or click **Compact**) to summarize the conversation now and free up context, for example before starting a new task in the same chat. Add a note on what to keep: `/compact keep the API design decisions`. The summary is shown and can be expanded. Files, and Rewind for earlier edits, are unaffected. The agent also summarizes older steps automatically as it goes (see Context size).
 
 ## Locked or expired keys
-STARK locks API keys 14 days after they're created or unlocked. When that happens, the agent says so and shows an **Unlock API key** button that opens the unlock page from STARK's error response in your browser. Unlock the key, then send "continue". A key that is invalid or expired gets a different message telling you to update it under Setup. The connection test reports both cases.
+STARK locks API keys 14 days after they're created or unlocked. When that happens, the agent says so and shows an **Unlock API key** button that opens the unlock page from STARK's error response in your browser. Unlock the key, then send "continue". A key that is invalid or expired gets a different message telling you to update it under Settings. The connection test reports both cases.
 
 ## Gateway headers
 - On HTTP 429 the agent waits for the `Retry-After` time, retrying up to 5 times.
 - Remaining daily credits from `X-RateLimit-*-Credits-Day` appear next to context usage.
 - `X-Stark-Key-Expiring-Soon` triggers a warning that your key is near expiry.
-- If `/models` reports `capabilities.tools: false`, the model picker marks that model "(no tools)".
+- If `/models` reports `capabilities.tools: false`, that model is left out of both model pickers, since the agent needs tool calling. The current model stays listed (marked "(no tools)") until you switch, and you can still type any name in Settings. If the server reports no capabilities, every model is listed.
 
 ## While the agent works
 - **Add instructions:** type a message and press Enter while the agent is working. It is queued and delivered after the current step, so you can correct or extend the task without stopping it. If you queue several messages, they are delivered together as one message. A queued message can be removed before it is sent. If the agent stops first, the message goes back into the input box.
-- **Stop:** the Send button becomes Stop while the agent works.
+- **Stop:** the Send button becomes Stop while the agent works. Stop ends a running command within about a second, even one that started a background process (a server or watcher). That background process may keep running; close it yourself if needed.
 - **Command output:** a running command shows its latest output under its row as it arrives. The full output replaces it when the command finishes.
 
 ## Commands

@@ -8,7 +8,7 @@ Each story lists where it stands. "Built" means implemented and covered by autom
 1. **First run.** I install the .vsix, enter a URL, model and key, and get a working answer within 2 minutes.
    - Built: the Setup panel opens on first run. **Test connection** checks the server, a tool call and its result, and reports rate limits, a locked key or an expiring key.
 2. **Switch models.** I switch models without opening Settings.
-   - Built: model dropdown in the header, filled from the server. Models without tool support are marked.
+   - Built: model dropdown in the header, filled from the server. Models the server says lack tool support are hidden.
 
 ## Everyday coding
 3. **Small fix.** I describe a bug in one sentence; the agent finds the code, edits it and shows me the change. I approve in one keystroke.

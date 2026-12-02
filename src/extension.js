@@ -2,7 +2,7 @@ const vscode = require('vscode');
 const os = require('os');
 const path = require('path');
 const { Agent, displayArgs } = require('./agent');
-const { listModels, testConnection } = require('./llm');
+const { pickerModels, listModels, testConnection } = require('./llm');
 const { createEditorIo } = require('./editorio');
 const { ChatStore } = require('./chatstore');
 const { panelBody } = require('./panelhtml');
@@ -84,7 +84,19 @@ class ChatViewProvider {
   }
 
   async getKey() { return (await this.context.secrets.get(SECRET_KEY)) || ''; }
-  post(m) { if (this.view) this.view.webview.postMessage(m); }
+  post(m) {
+    if (this.view) this.view.webview.postMessage(m);
+    // Save as the conversation grows, not only when a request finishes, so a run that never
+    // finishes (VS Code closed, a stuck command) is still in History.
+    if (m.type === 'user' || m.type === 'assistantEnd' || m.type === 'toolResult' || m.type === 'approval') this.saveChatSoon();
+  }
+
+  // At most one save every 2 s while the agent works: a save writes the whole chat, including
+  // Rewind's file copies, and steady activity must not keep postponing it.
+  saveChatSoon() {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => this.saveChat(), 2000);
+  }
 
   updateApprovalContext() {
     vscode.commands.executeCommand('setContext', 'oaiAgent.awaitingApproval', this.pending.size > 0);
@@ -106,9 +118,7 @@ class ChatViewProvider {
 
   sendConfig() {
     const c = getConfig();
-    const noTools = new Set(this.serverModels.filter((m) => m.tools === false).map((m) => m.id));
-    const ids = [...new Set([c.model, ...(c.models || []), ...this.serverModels.map((m) => m.id)].filter(Boolean))];
-    const models = ids.map((id) => ({ id, noTools: noTools.has(id) }));
+    const models = pickerModels(this.serverModels, c.models, c.model);
     this.post({ type: 'config', model: c.model, baseUrl: c.baseUrl, models, approvalMode: c.approvalMode });
   }
   async refreshServerModels() {
@@ -119,6 +129,14 @@ class ChatViewProvider {
 
   resolveWebviewView(view) {
     this.view = view;
+    this.render();
+    view.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.post({ type: 'error', text: String(e.message || e) })));
+  }
+
+  /** (Re)loads the panel's page. On load it sends "ready" and is rebuilt from the agent's state. */
+  render() {
+    const view = this.view;
+    if (!view) return;
     const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
     const nonce = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
@@ -129,8 +147,12 @@ class ChatViewProvider {
 <link rel="stylesheet" href="${css}"></head><body>
 ${panelBody()}
 <script nonce="${nonce}" src="${js}"></script></body></html>`;
+  }
 
-    view.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.post({ type: 'error', text: String(e.message || e) })));
+  /** Throws away the panel's page and rebuilds it, for when the display gets out of step. */
+  refresh(draft) {
+    this.draft = typeof draft === 'string' ? draft : '';
+    this.render();
   }
 
   async onMessage(m) {
@@ -146,6 +168,7 @@ ${panelBody()}
           for (const req of this.pendingReqs.values()) this.post({ type: 'approval', ...req });
           for (const q of this.agent.queued) this.post({ type: 'queued', id: q.id, text: q.display });
         }
+        if (this.draft) { this.post({ type: 'restoreInput', text: this.draft }); this.draft = ''; }
         this.sendConfig();
         this.refreshServerModels();
         if (!getConfig().model) this.post({ type: 'setup', ...(await this.setupState()), first: true });
@@ -178,6 +201,7 @@ ${panelBody()}
         break;
       }
       // ----- setup -----
+      case 'refresh': this.refresh(m.draft); break;
       case 'getSetup': this.post({ type: 'setup', ...(await this.setupState()) }); break;
       case 'testSetup': {
         this.post({ type: 'testResult', running: true });
@@ -230,7 +254,7 @@ ${panelBody()}
 
   async setupState() {
     const c = getConfig();
-    return { baseUrl: c.baseUrl, model: c.model, compactAt: c.compactAt, compactTo: c.compactTo, approvalMode: c.approvalMode, hasKey: !!(await this.getKey()) };
+    return { baseUrl: c.baseUrl, model: c.model, compactAt: c.compactAt, compactTo: c.compactTo, approvalMode: c.approvalMode, hasKey: !!(await this.getKey()), version: this.context.extension.packageJSON.version };
   }
 
   editorContext() {
@@ -268,10 +292,15 @@ ${panelBody()}
   }
 
   // ----- persistence -----
-  async saveChat() {
-    if (!this.agent.messages.some((m) => m.role === 'user')) return;
-    try { await this.chats.save(this.agent.toJSON()); }
-    catch (e) { this.post({ type: 'error', text: `Could not save this chat: ${e.message}` }); }
+  /** Saves the current chat. Saves run one at a time, each with the latest state. */
+  saveChat() {
+    clearTimeout(this.saveTimer); this.saveTimer = null;
+    this.saving = (this.saving || Promise.resolve()).then(async () => {
+      if (!this.agent.messages.some((m) => m.role === 'user')) return;
+      try { await this.chats.save(this.agent.toJSON()); }
+      catch (e) { this.post({ type: 'error', text: `Could not save this chat: ${e.message}` }); }
+    });
+    return this.saving;
   }
 
   async listChats() {
@@ -335,10 +364,11 @@ ${panelBody()}
 async function activate(context) {
   await migrateSettings();
   const provider = new ChatViewProvider(context);
+  activeProvider = provider;
   // Always-visible way back to the panel, wherever it is docked or hidden.
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   status.text = '$(comment-discussion) STARK Code';
-  status.tooltip = 'Open the STARK Code chat (Ctrl+Alt+S)';
+  status.tooltip = `Open the STARK Code chat (Ctrl+Alt+S). Version ${context.extension.packageJSON.version}`;
   status.command = 'oaiAgent.open';
   status.show();
   context.subscriptions.push(
@@ -353,6 +383,7 @@ async function activate(context) {
       vscode.window.showInformationMessage(v ? 'STARK Code: API key saved.' : 'STARK Code: API key cleared.');
     }),
     vscode.commands.registerCommand('oaiAgent.newChat', () => provider.newChat()),
+    vscode.commands.registerCommand('oaiAgent.refresh', () => provider.refresh()),
     vscode.commands.registerCommand('oaiAgent.stop', () => provider.agent.stop()),
     vscode.commands.registerCommand('oaiAgent.approve', () => provider.answerOldest('yes')),
     vscode.commands.registerCommand('oaiAgent.deny', () => provider.answerOldest('no')),
@@ -364,6 +395,8 @@ async function activate(context) {
   return { provider };
 }
 
-function deactivate() {}
+let activeProvider = null;
+// VS Code is closing: save the chat, even mid-run.
+function deactivate() { return activeProvider ? activeProvider.saveChat() : undefined; }
 
 module.exports = { activate, deactivate };

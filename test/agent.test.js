@@ -492,3 +492,19 @@ test('several queued messages are delivered as one message, one bubble and one r
   assert.deepStrictEqual([bubble.text, bubble.turn, bubble.queuedIds.length], ['use tabs\n\nand rename it to utils.js', 2, 2]);
   assert.strictEqual(agent.turnCounter, 2);
 });
+
+test('a chat saved mid-run (unanswered tool calls) loads and continues', async (t) => {
+  const srv = await scriptedModel([{ content: 'ok' }]); t.after(() => srv.close());
+  const { agent } = makeAgent({ base: srv.base, root: tempWorkspace() });
+  const call = (id) => ({ id, type: 'function', function: { name: 'run_command', arguments: '{"command":"npm start"}' } });
+  agent.load({ id: 'c1', messages: [
+    { role: 'system', content: 's' }, { role: 'user', content: 'start it', _turn: 1 },
+    { role: 'assistant', tool_calls: [call('a'), call('b')] }, { role: 'tool', tool_call_id: 'a', content: 'Exit code: 0' },
+  ] });
+  assert.deepStrictEqual(agent.messages.slice(2).map((m) => [m.role, m.tool_call_id]), [['assistant', undefined], ['tool', 'b'], ['tool', 'a']]);
+  assert.match(agent.messages[3].content, /^Did not finish: VS Code was closed/);
+  await agent.run('try again');
+  const sent = srv.requests.filter((r) => r.body && r.body.tools).at(-1).body.messages;
+  const ids = sent.filter((m) => m.role === 'tool').map((m) => m.tool_call_id).sort();
+  assert.deepStrictEqual(ids, ['a', 'b'], 'every tool call has a result in the request');
+});
