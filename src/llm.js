@@ -69,7 +69,7 @@ async function post(url, body, { apiKey, headers = {}, signal }) {
     const t = await res.text().catch(() => '');
     const locked = res.status === 401 ? lockedKeyError(t) : null;
     if (locked) throw locked;
-    const hint = res.status === 401 ? ' (the API key is invalid or expired; update it under Setup)' : res.status === 403 ? ' (key lacks scope for this model/endpoint)' : '';
+    const hint = res.status === 401 ? ' (the API key is invalid or expired; update it under Settings)' : res.status === 403 ? ' (key lacks scope for this model/endpoint)' : '';
     const err = new LlmError(`HTTP ${res.status}${hint} from ${url}: ${t.slice(0, 2000)}`,
       res.status === 429 || res.status >= 500, parseRetryAfter(res.headers.get('retry-after')));
     err.meta = readMeta(res.headers);

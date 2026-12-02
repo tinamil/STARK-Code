@@ -119,6 +119,14 @@ class ChatViewProvider {
 
   resolveWebviewView(view) {
     this.view = view;
+    this.render();
+    view.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.post({ type: 'error', text: String(e.message || e) })));
+  }
+
+  /** (Re)loads the panel's page. On load it sends "ready" and is rebuilt from the agent's state. */
+  render() {
+    const view = this.view;
+    if (!view) return;
     const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
     view.webview.options = { enableScripts: true, localResourceRoots: [media] };
     const nonce = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
@@ -129,8 +137,12 @@ class ChatViewProvider {
 <link rel="stylesheet" href="${css}"></head><body>
 ${panelBody()}
 <script nonce="${nonce}" src="${js}"></script></body></html>`;
+  }
 
-    view.webview.onDidReceiveMessage((m) => this.onMessage(m).catch((e) => this.post({ type: 'error', text: String(e.message || e) })));
+  /** Throws away the panel's page and rebuilds it, for when the display gets out of step. */
+  refresh(draft) {
+    this.draft = typeof draft === 'string' ? draft : '';
+    this.render();
   }
 
   async onMessage(m) {
@@ -146,6 +158,7 @@ ${panelBody()}
           for (const req of this.pendingReqs.values()) this.post({ type: 'approval', ...req });
           for (const q of this.agent.queued) this.post({ type: 'queued', id: q.id, text: q.display });
         }
+        if (this.draft) { this.post({ type: 'restoreInput', text: this.draft }); this.draft = ''; }
         this.sendConfig();
         this.refreshServerModels();
         if (!getConfig().model) this.post({ type: 'setup', ...(await this.setupState()), first: true });
@@ -178,6 +191,7 @@ ${panelBody()}
         break;
       }
       // ----- setup -----
+      case 'refresh': this.refresh(m.draft); break;
       case 'getSetup': this.post({ type: 'setup', ...(await this.setupState()) }); break;
       case 'testSetup': {
         this.post({ type: 'testResult', running: true });
@@ -353,6 +367,7 @@ async function activate(context) {
       vscode.window.showInformationMessage(v ? 'STARK Code: API key saved.' : 'STARK Code: API key cleared.');
     }),
     vscode.commands.registerCommand('oaiAgent.newChat', () => provider.newChat()),
+    vscode.commands.registerCommand('oaiAgent.refresh', () => provider.refresh()),
     vscode.commands.registerCommand('oaiAgent.stop', () => provider.agent.stop()),
     vscode.commands.registerCommand('oaiAgent.approve', () => provider.answerOldest('yes')),
     vscode.commands.registerCommand('oaiAgent.deny', () => provider.answerOldest('no')),

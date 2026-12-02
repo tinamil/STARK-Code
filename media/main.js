@@ -92,6 +92,8 @@
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
   });
   $('btnNew').onclick = () => vscode.postMessage({ type: 'new' });
+  // Rebuilds the panel from the conversation, for when the display gets out of step. Keeps the draft.
+  $('btnRefresh').onclick = () => vscode.postMessage({ type: 'refresh', draft: input.value });
   $('btnCompact').onclick = () => { if (!busy) vscode.postMessage({ type: 'compact', focus: '' }); };
   $('btnSetup').onclick = () => (panel.dataset.kind === 'setup' && !panel.hidden) ? closePanel() : vscode.postMessage({ type: 'getSetup' });
   $('btnHistory').onclick = () => (panel.dataset.kind === 'history' && !panel.hidden) ? closePanel() : vscode.postMessage({ type: 'history' });
@@ -190,7 +192,7 @@
   }
   function showSetup(m) {
     panel.dataset.kind = 'setup'; panel.hidden = false;
-    panel.innerHTML = `<div class="ptitle">${m.first ? 'Welcome. Connect a model to get started.' : 'Connection'}</div>
+    panel.innerHTML = `<div class="ptitle">${m.first ? 'Welcome. Connect a model to get started.' : 'Settings'}</div>
       <label>Base URL<input id="sBase" value="${esc(m.baseUrl || '')}" placeholder="https://api.genai.mil/v1"></label>
       <label>API key<input id="sKey" type="password" placeholder="${m.hasKey ? '•••••• (saved, leave blank to keep)' : 'optional for local servers'}"></label>
       <div class="field"><label for="sModel">Model</label>
@@ -472,7 +474,7 @@
         if (tip) { limitsTip = tip; $('usage').title = tip; }
         if (x.keyExpiringSoon && !expiryWarned) {
           expiryWarned = true;
-          add('info warn', esc(`⚠ Your API key expires ${x.keyExpiresAt ? new Date(x.keyExpiresAt).toLocaleString() : 'within 7 days'}. Renew it, then update it under Setup.`));
+          add('info warn', esc(`⚠ Your API key expires ${x.keyExpiresAt ? new Date(x.keyExpiresAt).toLocaleString() : 'within 7 days'}. Renew it, then update it under Settings.`));
         }
         break;
       }

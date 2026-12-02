@@ -27,6 +27,16 @@ ui('sending: Enter sends, /compact is a command, model dropdown shows names', as
     { type: 'send', text: 'please /compact this', includeContext: true }, { type: 'setModel', model: 'model-b' }]);
 });
 
+ui('header icons: each has a name; Redraw keeps the draft', async ({ page, sent }) => {
+  for (const [id, name] of [['btnNew', 'New chat'], ['btnRefresh', 'Redraw the panel'], ['btnHistory', 'Past chats'], ['btnSetup', 'Settings']]) {
+    assert.strictEqual(await page.getAttribute(`#${id}`, 'aria-label'), name);
+    assert.strictEqual(await page.locator(`#${id} svg`).count(), 1);
+  }
+  await page.fill('#input', 'half typed');
+  await page.click('#btnRefresh');
+  assert.deepStrictEqual(await sent(), [{ type: 'refresh', draft: 'half typed' }]);
+});
+
 ui('approval card: Allow is focused; Enter allows, Esc denies, feedback denies with a message', async ({ page, send, sent }) => {
   await page.focus('#input');
   await send(tool('a')); await send(approval('a'));

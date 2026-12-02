@@ -1,6 +1,6 @@
 // Runs inside VS Code's extension host. Exercises the parts that need the real VS Code API:
 // activation, commands, settings, the secret store, the panel host, edits through the editor,
-// approvals from the keyboard commands, panel-reload replay and saved chats.
+// approvals from the keyboard commands, Redraw (panel reload) replay and saved chats.
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -108,10 +108,12 @@ exports.run = async function run() {
     await until(() => provider.pending.size === 1, 'the approval prompt');
     assert.strictEqual(lastOf('approval').summary, 'Create new.txt (+1 −0)');
     assert.ok(!fs.existsSync(path.join(root, 'new.txt')), 'nothing is written before approval');
-    // The panel reloads while the prompt is waiting.
+    // Redraw while the prompt is waiting: the real page is thrown away, reloads, and is rebuilt.
     posts.length = 0;
-    await provider.onMessage({ type: 'ready' });
+    await provider.onMessage({ type: 'refresh', draft: 'half typed' });
+    await until(() => posts.some((p) => p.type === 'config'), 'the redrawn panel to load');
     const types = posts.map((p) => p.type);
+    assert.strictEqual(lastOf('restoreInput').text, 'half typed', 'the draft is kept');
     assert.strictEqual(types[0], 'clear');
     for (const t of ['user', 'tool', 'status', 'approval', 'config']) assert.ok(types.includes(t), `replay includes ${t}`);
     assert.strictEqual(lastOf('status').busy, true);
