@@ -70,3 +70,40 @@ for (const exe of shells) {
     assert.strictEqual(await agent.isReadOnlyCommand({ command: `Get-Content 'a b.txt'` }, cfg, root), true);
   });
 }
+
+// A command that leaves a process running in the background, holding the command's output open.
+// spawner.js prints "started", starts a detached child that inherits stdout and lives for 20 s,
+// then exits (or, with "stay", keeps running too).
+{
+  const spawner = `const { spawn } = require('child_process');
+spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { detached: true, stdio: 'inherit' }).unref();
+console.log('started');
+if (process.argv[2] === 'stay') setTimeout(() => {}, 20000);`;
+  const run = (command, signal, cfg = {}) => getTool('run_command').run({ command }, { root: tempWorkspace({ 'spawner.js': spawner }), cfg: { commandTimeoutMs: 60000, ...cfg }, signal: signal || new AbortController().signal });
+
+  test('a command that exits but leaves a background process holding its output still finishes', async () => {
+    const t0 = Date.now();
+    const out = await run('node spawner.js');
+    assert.ok(Date.now() - t0 < 8000, `returned after ${Date.now() - t0} ms`);
+    assert.match(out, /^Exit code: 0 \(still running in the background: a process it started\)/);
+    assert.match(out, /started/);
+  });
+
+  test('Stop interrupts a command even when a process it started holds its output', async () => {
+    const ac = new AbortController();
+    const t0 = Date.now();
+    const p = run('node spawner.js stay', ac.signal);
+    await new Promise((r) => setTimeout(r, 1500));
+    ac.abort();
+    const out = await p;
+    assert.ok(Date.now() - t0 < 6000, `returned after ${Date.now() - t0} ms`);
+    assert.match(out, /^Interrupted by user/);
+  });
+
+  test('the timeout ends a command even when a process it started holds its output', async () => {
+    const t0 = Date.now();
+    const out = await run('node spawner.js stay', null, { commandTimeoutMs: 1500 });
+    assert.ok(Date.now() - t0 < 6000, `returned after ${Date.now() - t0} ms`);
+    assert.match(out, /^Timed out after 1500ms/);
+  });
+}

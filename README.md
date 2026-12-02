@@ -47,7 +47,7 @@ STARK locks API keys 14 days after they're created or unlocked. When that happen
 
 ## While the agent works
 - **Add instructions:** type a message and press Enter while the agent is working. It is queued and delivered after the current step, so you can correct or extend the task without stopping it. If you queue several messages, they are delivered together as one message. A queued message can be removed before it is sent. If the agent stops first, the message goes back into the input box.
-- **Stop:** the Send button becomes Stop while the agent works.
+- **Stop:** the Send button becomes Stop while the agent works. Stop ends a running command within about a second, even one that started a background process (a server or watcher). That background process may keep running; close it yourself if needed.
 - **Command output:** a running command shows its latest output under its row as it arrives. The full output replaces it when the command finishes.
 
 ## Commands
