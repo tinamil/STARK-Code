@@ -6,20 +6,23 @@ const { buildSystemPrompt } = require('./prompt');
 const { diffLines } = require('./diff');
 const readonly = require('./readonly');
 const textfile = require('./textfile');
-const { RateLimits, isContextOverflow } = require('./limits');
+const psreadonly = require('./psreadonly');
+const { resolveShell } = require('./shell');
+const { RateLimits, isContextOverflow, sleep, TPM_HEADROOM } = require('./limits');
 const { Compaction } = require('./compaction');
-
-/** Copy a mixin class's methods onto a class. */
-function mixin(target, source) {
-  for (const k of Object.getOwnPropertyNames(source.prototype)) if (k !== 'constructor') target.prototype[k] = source.prototype[k];
-}
+const { REWIND_NOTE, REWIND_ACK, DENIED_PREFIX, INTERRUPTED, DISPLAY_OUTPUT_CHARS } = require('./markers');
 
 // Rewind keeps a copy of each file before the agent first changes it in a turn; larger files are not copied.
 const MAX_CHECKPOINT_BYTES = 2 * 1024 * 1024;
-const psreadonly = require('./psreadonly');
-const { resolveShell } = require('./shell');
-
 const DEFAULT_CHARS_PER_TOKEN = 3.5;
+// Retrying failed model requests (network errors, 429, 5xx).
+const MAX_RETRIES = 5;
+const MAX_RETRY_WAIT_S = 120;
+// When the model says the request is too large: learn a smaller window and try again, a few times per chat.
+const MAX_OVERFLOW_RETRIES = 3;
+const MIN_LEARNED_WINDOW = 8000;
+const LEARNED_WINDOW_SHARE = 0.8;   // use 80% of the size that was refused
+const DEFAULT_MAX_TOOL_OUTPUT_CHARS = 20000;
 // Strip internal fields (prefixed with _) before sending to the API.
 // Also drop empty content on tool-call-only assistant messages (chats saved by older versions have "").
 const forApi = (msgs) => msgs.map((m) => {
@@ -66,6 +69,7 @@ class Agent {
     this.created = Date.now();
     this.readFiles = new Set();
     this.learnedWindow = 0;    // lower limit discovered from a context-overflow error, for this chat
+    this.overflowRetries = 0;  // retries of the current step after a too-large request
     this.pinned = { requests: [], todos: null };   // kept word for word across summaries
     this.title = '';
     this.sessionAllowed = new Set();
@@ -141,22 +145,38 @@ class Agent {
     if (this.busy) throw new Error('Stop the agent before rewinding.');
     const cps = this.checkpoints.filter((c) => c.turn >= turn);
     const restored = new Set(), skipped = new Set();
+    // Newest first, so each file ends up as it was before its earliest change.
     for (const c of cps.slice().reverse()) {
       if (c.skipped) { skipped.add(c.path); continue; }
-      if (c.before === null) { try { await fs.promises.unlink(c.path); } catch { /* already gone */ } }
-      else if (c.bytes) { await fs.promises.mkdir(path.dirname(c.path), { recursive: true }); await fs.promises.writeFile(c.path, Buffer.from(c.bytes, 'base64')); }
-      else await this.io.writeText(c.path, c.before, c.encoding || 'utf8');
+      await this.restoreCheckpoint(c);
       restored.add(c.path);
       skipped.delete(c.path);
     }
     this.checkpoints = this.checkpoints.filter((c) => c.turn < turn);
     this.pinned.requests = this.pinned.requests.filter((r) => r.turn < turn);
     const idx = this.messages.findIndex((m) => m.role === 'user' && m._turn === turn);
-    let text = '', rewound = false;
-    if (idx > 0) { text = this.messages[idx]._display || ''; this.messages = this.messages.slice(0, idx); rewound = true; }
-    else this.messages.push({ role: 'user', content: '[The user reverted all file changes made since an earlier point (now summarized). Re-read files before editing.]' }, { role: 'assistant', content: 'Noted.' });
+    let text = '';
+    if (idx > 0) {
+      text = this.messages[idx]._display || '';
+      this.messages = this.messages.slice(0, idx);
+    } else {
+      // That message was summarized away: keep the conversation and tell the model what happened.
+      this.messages.push({ role: 'user', content: REWIND_NOTE }, { role: 'assistant', content: REWIND_ACK });
+    }
     this.readFiles.clear();
-    return { files: [...restored], skipped: [...skipped].filter((p) => !restored.has(p)), text, rewound };
+    return { files: [...restored], skipped: [...skipped].filter((p) => !restored.has(p)), text };
+  }
+
+  /** Put one file back as a checkpoint recorded it: deleted (it didn't exist), raw bytes, or text. */
+  async restoreCheckpoint(c) {
+    if (c.before === null) {
+      try { await fs.promises.unlink(c.path); } catch { /* already gone */ }
+    } else if (c.bytes) {
+      await fs.promises.mkdir(path.dirname(c.path), { recursive: true });
+      await fs.promises.writeFile(c.path, Buffer.from(c.bytes, 'base64'));
+    } else {
+      await this.io.writeText(c.path, c.before, c.encoding || 'utf8');
+    }
   }
 
   /** Resolves once any in-flight run has fully finished. */
@@ -219,17 +239,12 @@ class Agent {
         if (e.meta) this.updateLimits(e.meta);
         // Larger than the per-minute token limit: retrying can never succeed; the caller compacts instead.
         const tpm = this.limits && this.limits.tokensLimit;
-        if (tpm && this.est(messages) > tpm * 0.9 && /^HTTP 429\b/.test(e.message || '')) { e.tooLarge = true; throw e; }
-        const maxAttempts = 5;
-        if (this.abort.signal.aborted || streamed || !e.retryable || attempt >= maxAttempts) throw e;
-        // Honor Retry-After (rate limits); otherwise exponential backoff.
-        const waitS = Math.min(e.retryAfter !== undefined ? Math.max(1, e.retryAfter) : 1.5 * 2 ** attempt, 120);
+        if (tpm && this.est(messages) > tpm * TPM_HEADROOM && /^HTTP 429\b/.test(e.message || '')) { e.tooLarge = true; throw e; }
+        if (this.abort.signal.aborted || streamed || !e.retryable || attempt >= MAX_RETRIES) throw e;
+        const waitS = retryDelaySeconds(e, attempt);
         const why = /HTTP 429/.test(e.message) ? 'Rate limited' : e.message.slice(0, 200);
-        this.ui.post({ type: 'info', text: `${why}. Retrying in ${Math.round(waitS)}s (${attempt + 1}/${maxAttempts})…` });
-        await new Promise((resolve) => {
-          const t = setTimeout(resolve, waitS * 1000);
-          this.abort.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
-        });
+        this.ui.post({ type: 'info', text: `${why}. Retrying in ${Math.round(waitS)}s (${attempt + 1}/${MAX_RETRIES})…` });
+        await sleep(waitS * 1000, this.abort.signal);
         if (this.abort.signal.aborted) throw e;
       }
     }
@@ -252,17 +267,19 @@ class Agent {
           (t) => this.ui.post({ type: 'reasoning', text: t }));
       } catch (e) {
         if (signal.aborted && partial) this.messages.push({ role: 'assistant', content: partial + '\n[interrupted by user]' });
-        // The model's real limit is below the configured window: learn a smaller limit for this chat,
-        // summarize, and retry the step (at most a few times per chat).
-        if (!signal.aborted && !partial && e.tooLarge && (this.overflowRetries = (this.overflowRetries || 0) + 1) <= 3) {
-          // effectiveWindow() now caps to the per-minute limit, so maybeCompact() shrinks the history.
+        // The request was too large. Shrink the history and retry the step (a few times per chat).
+        const canRetry = !signal.aborted && !partial && this.overflowRetries < MAX_OVERFLOW_RETRIES;
+        if (canRetry && e.tooLarge) {
+          // Larger than the per-minute token limit: effectiveWindow() already caps to it, so the next
+          // maybeCompact() shrinks the history.
+          this.overflowRetries++;
           step--;
           continue;
         }
-        if (!signal.aborted && !partial && isContextOverflow(e) && (this.overflowRetries = (this.overflowRetries || 0) + 1) <= 3) {
-          const est = this.est(this.messages);
-          this.learnedWindow = Math.max(8000, Math.floor(Math.min(est, this.effectiveWindow(cfg)) * 0.8));
-          this.ui.post({ type: 'info', text: `The model's context limit is smaller than the configured ${Math.round((cfg.contextWindow || 0) / 1000)}k. Using about ${Math.round(this.learnedWindow / 1000)}k for this chat and summarizing earlier messages.` });
+        if (canRetry && isContextOverflow(e)) {
+          // The model's real limit is below the configured window: learn a smaller one for this chat.
+          this.overflowRetries++;
+          this.learnWindowFromOverflow(cfg);
           step--;
           continue;
         }
@@ -290,19 +307,7 @@ class Agent {
         return;
       }
 
-      let stopAfter = false;
-      for (let i = 0; i < r.toolCalls.length; i++) {
-        const tc = r.toolCalls[i];
-        let result;
-        if (signal.aborted) result = 'Interrupted by user before this tool ran.';
-        else if (stopAfter) result = 'Skipped: the user denied a previous action in this turn.';
-        else {
-          const res = await this.execTool(tc, cfg, root);
-          result = res.output;
-          if (res.denied && !res.feedback) stopAfter = true;
-        }
-        this.messages.push({ role: 'tool', tool_call_id: tc.id, content: truncate(String(result), cfg.maxToolOutputChars || 20000) });
-      }
+      const stopAfter = await this.runToolCalls(r.toolCalls, cfg, root);
       if (signal.aborted) throw new Error('aborted');
       if (stopAfter) {
         if (this.takeQueued()) continue;   // the user already said what to do instead
@@ -311,6 +316,35 @@ class Agent {
       }
     }
     this.ui.post({ type: 'info', text: `Reached max steps (${cfg.maxSteps}). Send "continue" to keep going.` });
+  }
+
+  learnWindowFromOverflow(cfg) {
+    const refused = Math.min(this.est(this.messages), this.effectiveWindow(cfg));
+    this.learnedWindow = Math.max(MIN_LEARNED_WINDOW, Math.floor(refused * LEARNED_WINDOW_SHARE));
+    const configured = Math.round((cfg.contextWindow || 0) / 1000);
+    this.ui.post({ type: 'info', text: `The model's context limit is smaller than the configured ${configured}k. Using about ${Math.round(this.learnedWindow / 1000)}k for this chat and summarizing earlier messages.` });
+  }
+
+  /**
+   * Runs one reply's tool calls in order and adds their results to the conversation. Every call
+   * gets a result, even when skipped. Returns true when the user denied one without feedback:
+   * the remaining calls are skipped and the agent stops.
+   */
+  async runToolCalls(toolCalls, cfg, root) {
+    let stopAfter = false;
+    for (const tc of toolCalls) {
+      let result;
+      if (this.abort.signal.aborted) result = 'Interrupted by user before this tool ran.';
+      else if (stopAfter) result = 'Skipped: the user denied a previous action in this turn.';
+      else {
+        const res = await this.execTool(tc, cfg, root);
+        result = res.output;
+        if (res.denied && !res.feedback) stopAfter = true;
+      }
+      const content = truncate(String(result), cfg.maxToolOutputChars || DEFAULT_MAX_TOOL_OUTPUT_CHARS);
+      this.messages.push({ role: 'tool', tool_call_id: tc.id, content });
+    }
+    return stopAfter;
   }
 
   /** Returns null (no approval needed) or {warning?: string, allowAlways: boolean}. */
@@ -372,16 +406,18 @@ class Agent {
     try { args = tc.function.arguments ? JSON.parse(tc.function.arguments) : {}; }
     catch { args = null; }
     this.ui.post({ type: 'tool', id, name, args: displayArgs(args || tc.function.arguments) });
-    const done = (ok, output, extra = {}) => { this.ui.post({ type: 'toolResult', id, ok, output: String(output).slice(0, 8000), denied: !!extra.denied }); return { output, ...extra }; };
+    // Ends the tool call: shows the result in the panel and returns it for the conversation.
+    const done = (ok, output, extra = {}) => {
+      this.ui.post({ type: 'toolResult', id, ok, output: String(output).slice(0, DISPLAY_OUTPUT_CHARS), denied: !!extra.denied });
+      return { output, ...extra };
+    };
 
     if (!tool) return done(false, `Error: unknown tool "${name}".`);
     if (!args || typeof args !== 'object') return done(false, `Error: arguments for ${name} were not valid JSON: ${tc.function.arguments}`);
 
-    // Live output from a running command, sent to the panel in small batches.
-    let live = '', liveTimer = null;
-    const flushLive = () => { liveTimer = null; if (live) { this.ui.post({ type: 'toolOutput', id, text: live }); live = ''; } };
+    const live = this.liveOutput(id);
     const ctx = {
-      progress: (t) => { live = (live + t).slice(-20000); if (!liveTimer) liveTimer = setTimeout(flushLive, 150); },
+      progress: live.add,
       root, cfg, signal: this.abort.signal, readFiles: this.readFiles, io: this.io,
       post: (m) => this.ui.post(m), log: (t) => this.ui.log && this.ui.log(t),
     };
@@ -397,26 +433,10 @@ class Agent {
       const explanation = typeof args.explanation === 'string' ? args.explanation.slice(0, 500) : '';
       const need = this.needsApproval(tool, args, cfg, prep, root);
       // Stopped while the checks above were running: don't show a prompt nobody will answer.
-      if (this.abort.signal.aborted) return done(false, 'Interrupted by user.');
+      if (this.abort.signal.aborted) return done(false, INTERRUPTED);
       if (need) {
-        const canDiff = typeof prep.newContent === 'string';
-        if (canDiff) this.ui.registerProposal(id, { path: prep.path, newContent: prep.newContent });
-        const summary = prep.summary || (tool.category === 'read' ? `${name} ${args.path}` : name);
-        const ans = await this.ui.approve({ id, name, summary, canDiff, warning: need.warning, allowAlways: need.allowAlways, explanation, diff });
-        if (this.abort.signal.aborted) return done(false, 'Interrupted by user.');
-        if (ans.decision === 'always' && need.allowAlways) this.sessionAllowed.add(need.allowKey || name);
-        if (ans.decision === 'no') {
-          const fb = (ans.feedback || '').trim();
-          return done(false, `The user denied this action.${fb ? ` User feedback: ${fb}` : ''}`, { denied: true, feedback: fb });
-        }
-        // The file may have changed while the approval was pending; never write content the user didn't see.
-        if (canDiff && tool.prepare) {
-          let again;
-          try { again = await tool.prepare(args, ctx); } catch (e) { again = null; }
-          if (!again || again.newContent !== prep.newContent) {
-            return done(false, `Error: ${args.path} changed while waiting for approval. Re-read it and try again.`);
-          }
-        }
+        const refusal = await this.askApproval({ id, name, tool, args, ctx, prep, need, diff, explanation });
+        if (refusal) return done(false, refusal.output, refusal);
       }
       if (tool.category === 'edit' && prep.path && !this.checkpoints.some((c) => c.turn === this.turn && c.path === prep.path)) {
         this.checkpoints.push({ turn: this.turn, path: prep.path, ...(await this.snapshot(prep.path)) });
@@ -425,14 +445,62 @@ class Agent {
       if (diff) this.ui.post({ type: 'toolDiff', id, diff, summary: prep.summary, explanation });
       return done(true, out);
     } catch (e) {
-      if (this.abort.signal.aborted) return done(false, 'Interrupted by user.');
+      if (this.abort.signal.aborted) return done(false, INTERRUPTED);
       return done(false, `Error: ${e.message || e}`);
     } finally {
-      clearTimeout(liveTimer);
+      live.stop();
     }
+  }
+
+  /**
+   * Shows the approval prompt and waits for the answer. Returns null when the action may go ahead,
+   * or { output, denied?, feedback? } when it must not.
+   */
+  async askApproval({ id, name, tool, args, ctx, prep, need, diff, explanation }) {
+    const canDiff = typeof prep.newContent === 'string';
+    if (canDiff) this.ui.registerProposal(id, { path: prep.path, newContent: prep.newContent });
+    const summary = prep.summary || (tool.category === 'read' ? `${name} ${args.path}` : name);
+    const alwaysLabel = need.allowKey === 'read_outside' ? 'Always allow outside reads' : `Always allow ${name}`;
+    const ans = await this.ui.approve({ id, name, summary, canDiff, warning: need.warning, allowAlways: need.allowAlways, alwaysLabel, explanation, diff });
+    if (this.abort.signal.aborted) return { output: INTERRUPTED };
+    if (ans.decision === 'always' && need.allowAlways) this.sessionAllowed.add(need.allowKey || name);
+    if (ans.decision === 'no') {
+      const feedback = (ans.feedback || '').trim();
+      return { output: `${DENIED_PREFIX} this action.${feedback ? ` User feedback: ${feedback}` : ''}`, denied: true, feedback };
+    }
+    // The file may have changed while the approval was pending; never write content the user didn't see.
+    if (canDiff && tool.prepare) {
+      let again;
+      try { again = await tool.prepare(args, ctx); } catch { again = null; }
+      if (!again || again.newContent !== prep.newContent) {
+        return { output: `Error: ${args.path} changed while waiting for approval. Re-read it and try again.` };
+      }
+    }
+    return null;
+  }
+
+  /** Live output from a running command, sent to the panel in small batches. */
+  liveOutput(id) {
+    let text = '', timer = null;
+    const flush = () => { timer = null; if (text) { this.ui.post({ type: 'toolOutput', id, text }); text = ''; } };
+    return {
+      add: (t) => { text = (text + t).slice(-20000); if (!timer) timer = setTimeout(flush, 150); },
+      stop: () => clearTimeout(timer),
+    };
   }
 }
 
+/** Honor the server's Retry-After (rate limits); otherwise back off exponentially. */
+function retryDelaySeconds(e, attempt) {
+  const wait = e.retryAfter !== undefined ? Math.max(1, e.retryAfter) : 1.5 * 2 ** attempt;
+  return Math.min(wait, MAX_RETRY_WAIT_S);
+}
+
+/** Copy a mixin class's methods onto a class. */
+function mixin(target, source) {
+  for (const k of Object.getOwnPropertyNames(source.prototype)) if (k !== 'constructor') target.prototype[k] = source.prototype[k];
+}
+// Rate limits (src/limits.js) and compaction (src/compaction.js) are methods of Agent kept in their own files.
 mixin(Agent, RateLimits);
 mixin(Agent, Compaction);
 
