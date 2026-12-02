@@ -105,6 +105,7 @@ ui('edit approval shows the diff and explanation; finished edit keeps them; deni
   await send({ type: 'approval', id: 'e', name: 'edit_file', summary: 'Edit src/x.js (+2 −1)', canDiff: true, allowAlways: true, explanation: 'Uppercase b and add d.', diff });
   assert.strictEqual(await page.textContent('.approval .q'), 'Edit src/x.js (+2 −1)?');
   assert.strictEqual(await page.textContent('.approval .why'), 'Uppercase b and add d.');
+  assert.strictEqual(await page.textContent('.approval [data-a="always"]'), 'Always allow edit_file', 'falls back to the tool name');
   assert.deepStrictEqual([await page.locator('.approval .dl.add').count(), await page.locator('.approval .dl.del').count()], [2, 1]);
   await send({ type: 'approvalDone', id: 'e' });
   await send({ type: 'toolDiff', id: 'e', diff, summary: 'Edit src/x.js (+2 −1)', explanation: 'Uppercase b and add d.' });
@@ -114,6 +115,12 @@ ui('edit approval shows the diff and explanation; finished edit keeps them; deni
   await send(tool('n')); await send({ type: 'toolResult', id: 'n', ok: false, denied: true, output: 'The user denied this action.' });
   await send({ type: 'toolResult', id: 'n', ok: false, denied: true, output: 'The user denied this action.' });
   assert.strictEqual(await page.locator('.tool.denied .badge').count(), 1);
+});
+
+ui('approval uses the label the agent sends for "always allow"', async ({ page, send }) => {
+  await send(tool('r', 'read_file', { path: '../x' }));
+  await send(approval('r', { name: 'read_file', alwaysLabel: 'Always allow outside reads' }));
+  assert.strictEqual(await page.textContent('.approval [data-a="always"]'), 'Always allow outside reads');
 });
 
 ui('streaming text renders markdown safely; a bad message is reported and later ones still work', async ({ page, send }) => {
