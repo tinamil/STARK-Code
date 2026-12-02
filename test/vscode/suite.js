@@ -61,6 +61,10 @@ exports.run = async function run() {
     assert.strictEqual(vscode.workspace.getConfiguration('oaiAgent').inspect('commandTimeoutMs').globalValue, undefined, 'the old setting is removed');
   });
 
+  test('Settings shows the installed version', async () => {
+    assert.strictEqual((await provider.setupState()).version, require('../../package.json').version);
+  });
+
   test('setup: settings are saved, the key goes to the secret store, the connection test runs', async () => {
     await provider.onMessage({ type: 'saveSetup', baseUrl: srv.base, model: 'test-model', apiKey: 'secret-key-123', approvalMode: 'autoEdit', compactAt: 150000, compactTo: 30000 });
     await until(() => vscode.workspace.getConfiguration('starkCode').get('compactTo') === 30000, 'the memory preset');

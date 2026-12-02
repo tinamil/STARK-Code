@@ -19,7 +19,7 @@ If you lose the panel (for example after closing the side bar it was docked in),
 ## Settings
 The icons at the top of the panel are New chat, Redraw, History and Settings. **Redraw** rebuilds the panel from the conversation if the display ever gets out of step; the conversation, any waiting prompt and your draft are kept.
 
-The **Settings** panel (gear icon) covers the connection, conversation memory and approvals. **All settings** opens the rest (context window, shell, timeouts and so on) in VS Code Settings under `starkCode.*`. Settings saved as `oaiAgent.*` by versions before 0.14.0 are moved to the new names automatically.
+The **Settings** panel (gear icon) shows the installed version at the top right, and covers the connection, conversation memory and approvals. **All settings** opens the rest (context window, shell, timeouts and so on) in VS Code Settings under `starkCode.*`. Settings saved as `oaiAgent.*` by versions before 0.14.0 are moved to the new names automatically.
 
 ## Tools
 read_file, write_file, edit_file, list_dir, glob, grep (uses VS Code's bundled ripgrep), run_command, web_fetch, todo_write.

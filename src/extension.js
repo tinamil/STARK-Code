@@ -244,7 +244,7 @@ ${panelBody()}
 
   async setupState() {
     const c = getConfig();
-    return { baseUrl: c.baseUrl, model: c.model, compactAt: c.compactAt, compactTo: c.compactTo, approvalMode: c.approvalMode, hasKey: !!(await this.getKey()) };
+    return { baseUrl: c.baseUrl, model: c.model, compactAt: c.compactAt, compactTo: c.compactTo, approvalMode: c.approvalMode, hasKey: !!(await this.getKey()), version: this.context.extension.packageJSON.version };
   }
 
   editorContext() {
@@ -352,7 +352,7 @@ async function activate(context) {
   // Always-visible way back to the panel, wherever it is docked or hidden.
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   status.text = '$(comment-discussion) STARK Code';
-  status.tooltip = 'Open the STARK Code chat (Ctrl+Alt+S)';
+  status.tooltip = `Open the STARK Code chat (Ctrl+Alt+S). Version ${context.extension.packageJSON.version}`;
   status.command = 'oaiAgent.open';
   status.show();
   context.subscriptions.push(

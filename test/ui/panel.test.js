@@ -130,7 +130,8 @@ ui('streaming text renders markdown safely; a bad message is reported and later 
 });
 
 ui('setup: model picker lists names under the field, filters, and is keyboard driven', async ({ page, send, sent }) => {
-  await send({ type: 'setup', baseUrl: 'https://x/v1', model: '', hasKey: true, compactAt: 50000, compactTo: 10000, approvalMode: 'ask' });
+  await send({ type: 'setup', baseUrl: 'https://x/v1', model: '', hasKey: true, compactAt: 50000, compactTo: 10000, approvalMode: 'ask', version: '9.8.7' });
+  assert.strictEqual(await page.textContent('#panel .ver'), 'STARK Code v9.8.7');
   assert.strictEqual(await page.inputValue('#sMem'), 'standard');
   assert.strictEqual(await page.locator('#sMem option').count(), 3, 'no Custom entry when a preset matches');
   await send({ type: 'setupModels', models: [{ id: 'gemini-flash', tools: false }, { id: 'gemini-flash-withtools', tools: true }, { id: 'gemini-lite-withtools', tools: true }] });

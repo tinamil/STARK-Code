@@ -192,7 +192,7 @@
   }
   function showSetup(m) {
     panel.dataset.kind = 'setup'; panel.hidden = false;
-    panel.innerHTML = `<div class="ptitle">${m.first ? 'Welcome. Connect a model to get started.' : 'Settings'}</div>
+    panel.innerHTML = `<div class="ptitle">${m.first ? 'Welcome. Connect a model to get started.' : 'Settings'}${m.version ? `<span class="ver">STARK Code v${esc(m.version)}</span>` : ''}</div>
       <label>Base URL<input id="sBase" value="${esc(m.baseUrl || '')}" placeholder="https://api.genai.mil/v1"></label>
       <label>API key<input id="sKey" type="password" placeholder="${m.hasKey ? '•••••• (saved, leave blank to keep)' : 'optional for local servers'}"></label>
       <div class="field"><label for="sModel">Model</label>
