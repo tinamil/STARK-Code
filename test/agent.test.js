@@ -69,6 +69,25 @@ test('a denial is flagged for the panel, and reply text in progress is available
   assert.strictEqual(agent.messages.at(-1).content, 'Hello world');
 });
 
+test('a tool call is previewed in the panel while the model writes it', async (t) => {
+  const srv = await mockServer(async (req, body, res) => {
+    if (body.messages.at(-1).role === 'tool') return sseChat(res, [{ content: 'done' }]);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const chunk = (tc) => res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, ...tc }] } }] })}\n\n`);
+    chunk({ id: 'w1', type: 'function', function: { name: 'write_file', arguments: '{"path": "a.txt", "content": "hel' } });
+    await new Promise((r) => setTimeout(r, 200));
+    chunk({ function: { arguments: 'lo"}' } });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+    res.end('data: [DONE]\n\n');
+  });
+  t.after(srv.close);
+  const { agent, posts } = makeAgent({ base: srv.base, root: tempWorkspace() });
+  await agent.run('write it');
+  const draft = posts.find((p) => p.type === 'toolDraft');
+  assert.deepStrictEqual(draft, { type: 'toolDraft', index: 0, name: 'write_file', summary: { path: 'a.txt' }, live: 'hel', chars: 33 });
+  assert.ok(posts.indexOf(draft) < posts.findIndex((p) => p.type === 'tool'), 'the preview comes before the real tool row');
+});
+
 test('rewind restores files across turns, including deleting created files', async (t) => {
   const srv = await scriptedModel([
     toolCall('read_file', { path: 'a.txt' }), toolCall('edit_file', { path: 'a.txt', old_string: 'v1', new_string: 'v2' }), toolCall('write_file', { path: 'b.txt', content: 'new' }), { content: 'ok' },

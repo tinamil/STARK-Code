@@ -11,6 +11,7 @@ const { resolveShell } = require('./shell');
 const { RateLimits, isContextOverflow, sleep, TPM_HEADROOM } = require('./limits');
 const { Compaction } = require('./compaction');
 const { REWIND_NOTE, REWIND_ACK, DENIED_PREFIX, INTERRUPTED, DISPLAY_OUTPUT_CHARS } = require('./markers');
+const { toolDraft } = require('./tooldraft');
 
 // Rewind keeps a copy of each file before the agent first changes it in a turn; larger files are not copied.
 const MAX_CHECKPOINT_BYTES = 2 * 1024 * 1024;
@@ -23,6 +24,8 @@ const MAX_OVERFLOW_RETRIES = 3;
 const MIN_LEARNED_WINDOW = 8000;
 const LEARNED_WINDOW_SHARE = 0.8;   // use 80% of the size that was refused
 const DEFAULT_MAX_TOOL_OUTPUT_CHARS = 20000;
+const DRAFT_UPDATE_MS = 150;     // tool-call previews update at most this often
+const DRAFT_LIVE_CHARS = 3000;    // and show only the latest part of what is being written
 // Strip internal fields (prefixed with _) before sending to the API.
 // Also drop empty content on tool-call-only assistant messages (chats saved by older versions have "").
 const forApi = (msgs) => msgs.map((m) => {
@@ -215,7 +218,7 @@ class Agent {
     }
   }
 
-  async callModel(cfg, messages, withTools, onText, onReasoning) {
+  async callModel(cfg, messages, withTools, onText, onReasoning, onToolCall) {
     const apiKey = await this.getApiKey();
     for (let attempt = 0; ; attempt++) {
       let streamed = false;
@@ -229,6 +232,7 @@ class Agent {
           signal: this.abort.signal,
           onText: (t) => { streamed = true; onText && onText(t); },
           onReasoning: (t) => { streamed = true; onReasoning && onReasoning(t); },
+          onToolCall,
           extraBody: cfg.extraBody, headers: cfg.extraHeaders,
           maxTokens: cfg.maxTokens, temperature: cfg.temperature,
         });
@@ -264,7 +268,8 @@ class Agent {
       try {
         r = await this.callModel(cfg, this.messages, true,
           (t) => { partial += t; this.streaming = partial; this.ui.post({ type: 'delta', text: t }); },
-          (t) => this.ui.post({ type: 'reasoning', text: t }));
+          (t) => this.ui.post({ type: 'reasoning', text: t }),
+          this.toolDraftSender());
       } catch (e) {
         if (signal.aborted && partial) this.messages.push({ role: 'assistant', content: partial + '\n[interrupted by user]' });
         // The request was too large. Shrink the history and retry the step (a few times per chat).
@@ -330,6 +335,23 @@ class Agent {
    * gets a result, even when skipped. Returns true when the user denied one without feedback:
    * the remaining calls are skipped and the agent stops.
    */
+  /**
+   * Shows tool calls in the panel while the model is still writing them: the tool name, then its
+   * path or command, then the content being written. Sent a few times a second at most.
+   */
+  toolDraftSender() {
+    const lastSent = [];
+    return (index, call) => {
+      const name = call.function.name;
+      if (!name) return;
+      const now = Date.now();
+      if (lastSent[index] && now - lastSent[index] < DRAFT_UPDATE_MS) return;
+      lastSent[index] = now;
+      const { summary, live } = toolDraft(call.function.arguments);
+      this.ui.post({ type: 'toolDraft', index, name, summary, live: live.slice(-DRAFT_LIVE_CHARS), chars: call.function.arguments.length });
+    };
+  }
+
   async runToolCalls(toolCalls, cfg, root) {
     let stopAfter = false;
     for (const tc of toolCalls) {

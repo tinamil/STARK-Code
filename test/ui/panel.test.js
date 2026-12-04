@@ -123,6 +123,26 @@ ui('approval uses the label the agent sends for "always allow"', async ({ page, 
   assert.strictEqual(await page.textContent('.approval [data-a="always"]'), 'Always allow outside reads');
 });
 
+ui('while waiting the reply shows "Thinking…" with a timer; a tool call being written shows live, then becomes the real row', async ({ page, send }) => {
+  await send({ type: 'status', busy: true });
+  await send({ type: 'assistantStart' });
+  assert.strictEqual(await page.textContent('.msg.assistant .wait'), 'Thinking…');
+  await page.waitForFunction(() => /Thinking… [1-9]s/.test(document.querySelector('.wait').textContent), null, { timeout: 3000 });
+  await send({ type: 'toolDraft', index: 0, name: 'write_file', summary: {}, live: 'src/a', chars: 14 });
+  assert.strictEqual(await page.locator('.wait').count(), 0);
+  await send({ type: 'toolDraft', index: 0, name: 'write_file', summary: { path: 'src/a.js' }, live: 'const a = 1;', chars: 4200 });
+  assert.strictEqual(await page.locator('.tool.draft').count(), 1);
+  assert.match(await page.textContent('.tool.draft .arg'), /^src\/a\.js · writing… 4,200 chars$/);
+  assert.strictEqual(await page.textContent('.tool.draft .live'), 'const a = 1;');
+  await send({ type: 'toolDraft', index: 1, name: 'run_command', summary: { command: 'npm test' }, live: 'npm test', chars: 30 });
+  await send({ type: 'assistantEnd' });
+  await send(tool('w', 'write_file', { path: 'src/a.js', content: 'const a = 1;' }));
+  assert.deepStrictEqual(await page.$$eval('.msg.tool', (r) => r.map((x) => x.classList.contains('draft'))), [false, true], 'the real row takes the first draft\'s place');
+  await send({ type: 'status', busy: false });
+  assert.strictEqual(await page.locator('.tool.draft').count(), 0, 'drafts that never ran are removed');
+  assert.strictEqual(await page.locator('.msg.tool').count(), 1);
+});
+
 ui('streaming text renders markdown safely; a bad message is reported and later ones still work', async ({ page, send }) => {
   await send({ type: 'assistantStart' });
   await send({ type: 'delta', text: 'Use `x` and **bold** <img src=x onerror=alert(1)>\n\n```js\nconst a = "<b>";\n```' });

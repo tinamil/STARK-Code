@@ -16,6 +16,8 @@
   // One-time warnings, shown at most once per panel.
   let expiryWarned = false, budgetWarned = false;
   const toolEls = new Map();        // tool call id -> its row in the log
+  let drafts = [];                  // rows for tool calls the model is still writing, by index
+  let waitEl = null, waitTimer = null, waitStart = 0;   // "Thinking… 12s" until the reply starts
 
   const LIVE_OUTPUT_TAIL_CHARS = 3000;   // live command output keeps only its latest part
   const ANSI_ESCAPE = /\x1b\[[0-9;?]*[A-Za-z]/g;
@@ -86,6 +88,7 @@
     send.textContent = b ? 'Stop' : 'Send';
     send.classList.toggle('stop', b);
     document.body.classList.toggle('busy', b);
+    if (!b) { stopWaiting(); dropDrafts(); }
     input.placeholder = b ? 'Add instructions while the agent works… (Enter to queue; sent after the current step)' : IDLE_PLACEHOLDER;
   }
   function updateUsageText() {
@@ -456,7 +459,8 @@
     delta: onDelta,
     reasoning: onReasoning,
     assistantEnd: onAssistantEnd,
-    tool: (m) => toolEls.set(m.id, add('tool', toolRowHtml(m))),
+    tool: onTool,
+    toolDraft: onToolDraft,
     toolOutput: onToolOutput,
     toolResult: onToolResult,
     toolDiff: onToolDiff,
@@ -491,6 +495,7 @@
     $('todos').hidden = true;
     $('usage').textContent = '';
     toolEls.clear();
+    stopWaiting(); drafts = [];
     replyEl = null; replyText = ''; reasoningEl = null;
   }
   function onQueued(m) {
@@ -512,14 +517,66 @@
   }
   function onAssistantStart() {
     replyText = ''; reasoningEl = null;
+    dropDrafts();
     replyEl = add('assistant', '<div class="body"></div>');
+    startWaiting();
   }
+
+  // ---------- waiting for the model ----------
+  function startWaiting() {
+    stopWaiting();
+    waitStart = Date.now();
+    waitEl = document.createElement('div');
+    waitEl.className = 'wait';
+    waitEl.textContent = 'Thinking…';
+    replyEl.appendChild(waitEl);
+    waitTimer = setInterval(() => {
+      const secs = Math.round((Date.now() - waitStart) / 1000);
+      waitEl.textContent = `Thinking… ${secs >= 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s`}`;
+    }, 1000);
+  }
+  function stopWaiting() {
+    clearInterval(waitTimer); waitTimer = null;
+    if (waitEl) { waitEl.remove(); waitEl = null; }
+  }
+
+  // ---------- tool calls the model is still writing ----------
+  function onToolDraft(m) {
+    stopWaiting();
+    let row = drafts[m.index];
+    if (!row) {
+      row = drafts[m.index] = add('tool draft', toolRowHtml({ name: m.name, args: m.summary }));
+      row.appendChild(Object.assign(document.createElement('pre'), { className: 'live' }));
+    }
+    row.querySelector('b').textContent = m.name;
+    const what = argSummary(m.name, m.summary);
+    row.querySelector('.arg').textContent = `${what ? `${what} · ` : ''}writing… ${fmt(m.chars)} chars`;
+    const live = row.querySelector('.live');
+    const follow = nearBottom();
+    live.textContent = m.live.slice(-LIVE_OUTPUT_TAIL_CHARS);
+    live.scrollTop = live.scrollHeight;
+    if (follow) log.scrollTop = log.scrollHeight;
+  }
+  function dropDrafts() {
+    for (const row of drafts) if (row) row.remove();
+    drafts = [];
+  }
+  /** The real tool row takes the place of the first draft still showing (calls run in order). */
+  function onTool(m) {
+    const i = drafts.findIndex(Boolean);
+    const row = add('tool', toolRowHtml(m));
+    if (i >= 0) { drafts[i].replaceWith(row); drafts[i] = undefined; }
+    toolEls.set(m.id, row);
+  }
+
   function onDelta(m) {
+    stopWaiting();
     replyText += m.text;
     // Re-render at most once per frame while text streams in.
     if (!renderPending) { renderPending = true; requestAnimationFrame(renderReply); }
   }
   function onReasoning(m) {
+    stopWaiting();
     if (!replyEl) return;
     if (!reasoningEl) {
       const d = document.createElement('details');
@@ -531,6 +588,7 @@
     reasoningEl.textContent += m.text;
   }
   function onAssistantEnd() {
+    stopWaiting();
     renderReply();
     if (replyEl && !replyText.trim() && !reasoningEl) replyEl.remove();   // a tool-call-only reply
     replyEl = null;

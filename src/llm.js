@@ -126,7 +126,7 @@ function finalize(out) {
 // ---------------- /chat/completions ----------------
 const NO_STREAM_OPTIONS = new Set();   // chat URLs that rejected stream_options
 async function streamChat(opts) {
-  const { baseUrl, apiKey, model, messages, tools, signal, onText, onReasoning,
+  const { baseUrl, apiKey, model, messages, tools, signal, onText, onReasoning, onToolCall,
     extraBody = {}, headers = {}, maxTokens, temperature } = opts;
 
   const body = { model, messages, stream: true, ...extraBody };
@@ -172,6 +172,7 @@ async function streamChat(opts) {
         if (k === 'index' || k === 'id' || k === 'type' || k === 'function') continue;
         cur[k] = deepMerge(cur[k], tc[k]);
       }
+      onToolCall && onToolCall(idx, cur);
     }
   };
   const raw = await readSse(res, (_, j) => {
