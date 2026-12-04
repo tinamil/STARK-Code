@@ -101,3 +101,7 @@ body:not(.busy) .msg.user:hover .rewind { display: block; }
 .msg.user.queued .qnote { font-size: 11px; opacity: .8; margin-top: 3px; }
 .msg.user.queued .qx { font-size: 11px; padding: 0 6px; margin-left: 4px; }
 .tool pre.live { max-height: 160px; opacity: .85; border-left: 2px solid var(--vscode-focusBorder); }
+.wait { font-size: 12px; opacity: .65; animation: wait-pulse 1.5s ease-in-out infinite; }
+@keyframes wait-pulse { 50% { opacity: .3; } }
+.tool.draft { border-left-style: dashed; }
+@media (prefers-reduced-motion: reduce) { .wait { animation: none; } }
