@@ -168,6 +168,14 @@ test('approval rules: read-only commands, newlines, reads outside the workspace,
   assert.strictEqual(await asks('read_file', { path: '..foo/x' }), false);
   assert.strictEqual(await asks('run_command', { command: 'rm -rf build' }, { approvalMode: 'auto' }), true);
   assert.strictEqual(await asks('run_command', { command: 'npm test' }, { approvalMode: 'auto' }), false);
+  // Recursive deletes in PowerShell, with shortened flags, aliases, and piped file lists; single-file deletes are ordinary.
+  for (const command of ['Remove-Item build -Recurse -Force', 'Remove-Item -r build', 'remove-item build -Rec', 'ri build -r',
+    'rm build -Recurse:$true', 'Get-ChildItem -Recurse *.tmp | Remove-Item', 'gci out | ri']) {
+    assert.strictEqual(await asks('run_command', { command }, { approvalMode: 'auto' }), true, command);
+  }
+  for (const command of ['Remove-Item build/out.txt', 'Remove-Item a.txt -Force', 'git log -r', 'Get-ChildItem -Recurse src']) {
+    assert.strictEqual(await asks('run_command', { command }, { approvalMode: 'auto' }), false, command);
+  }
 });
 
 test('read-only command runs without approval end to end', async (t) => {
