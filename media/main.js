@@ -5,10 +5,13 @@
   const $ = (id) => document.getElementById(id);
   const log = $('log'), input = $('input'), send = $('send'), panel = $('panel'), modelSel = $('model');
   const IDLE_PLACEHOLDER = input.placeholder;
+  const PLAN_PLACEHOLDER = 'Describe what you want planned… (the agent looks around, then proposes a plan)';
+  const sendOpts = document.getElementById('sendOpts');
   const isMac = navigator.platform.toUpperCase().includes('MAC');
 
   // ---------- state ----------
   let busy = false;                 // the agent is working
+  let planMode = false;             // the next message asks for a plan (Send menu: Plan first)
   // The assistant reply being streamed in.
   let replyEl = null, replyText = '', reasoningEl = null, renderPending = false;
   // The status line under the input: context size and daily credits.
@@ -85,11 +88,22 @@
   }
   function setBusy(b) {
     busy = b;
-    send.textContent = b ? 'Stop' : 'Send';
+    send.textContent = b ? 'Stop' : planMode ? 'Plan' : 'Send';
     send.classList.toggle('stop', b);
     document.body.classList.toggle('busy', b);
     if (!b) { stopWaiting(); dropDrafts(); }
-    input.placeholder = b ? 'Add instructions while the agent works… (Enter to queue; sent after the current step)' : IDLE_PLACEHOLDER;
+    input.placeholder = b ? 'Add instructions while the agent works… (Enter to queue; sent after the current step)' : planMode ? PLAN_PLACEHOLDER : IDLE_PLACEHOLDER;
+    if (b) showSendMenu(false);
+  }
+  function setPlanMode(on) {
+    planMode = !!on;
+    document.querySelector('.split').classList.toggle('plan', planMode);
+    for (const item of sendOpts.children) item.setAttribute('aria-checked', String((item.dataset.plan === '1') === planMode));
+    setBusy(busy);
+  }
+  function showSendMenu(show) {
+    sendOpts.hidden = !show;
+    if (show) sendOpts.querySelector('[aria-checked="true"]').focus();
   }
   function updateUsageText() {
     $('usage').textContent = [ctxText, creditText].filter(Boolean).join(' · ');
@@ -115,10 +129,27 @@
     }
     input.value = '';
     if (cmd) { vscode.postMessage({ type: 'compact', focus: cmd[1] || '' }); return; }
-    vscode.postMessage({ type: 'send', text, includeContext: $('ctx').checked });
+    vscode.postMessage({ type: 'send', text, includeContext: $('ctx').checked, plan: planMode });
   }
   // The button is Stop while the agent works; Enter in the box queues a message instead.
   send.onclick = () => (busy ? vscode.postMessage({ type: 'stop' }) : submit());
+  // The ▾ next to Send: choose between sending and asking for a plan first.
+  for (const item of sendOpts.children) item.tabIndex = -1;
+  $('sendMenu').onclick = (e) => { e.stopPropagation(); showSendMenu(sendOpts.hidden); };
+  sendOpts.onclick = (e) => {
+    const item = e.target.closest('[data-plan]');
+    if (!item) return;
+    setPlanMode(item.dataset.plan === '1');
+    showSendMenu(false);
+    input.focus();
+  };
+  sendOpts.onkeydown = (e) => {
+    const items = [...sendOpts.children], i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus(); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (items[i]) items[i].click(); }
+    else if (e.key === 'Escape') { showSendMenu(false); $('sendMenu').focus(); }
+  };
+  document.addEventListener('click', (e) => { if (!sendOpts.hidden && !sendOpts.contains(e.target)) showSendMenu(false); });
   let lastTyped = 0;
   // True while the user is writing a message: a prompt that appears now must not take the keyboard.
   const composing = () => document.activeElement === input && (input.value.trim() !== '' || Date.now() - lastTyped < 2000);
@@ -460,6 +491,8 @@
     reasoning: onReasoning,
     assistantEnd: onAssistantEnd,
     tool: onTool,
+    planMode: (m) => setPlanMode(m.on),
+    planReady: onPlanReady,
     toolDraft: onToolDraft,
     toolOutput: onToolOutput,
     toolResult: onToolResult,
@@ -511,6 +544,7 @@
   }
   function onUser(m) {
     removeQueued(m.queuedIds);
+    for (const bar of document.querySelectorAll('.planbar')) bar.remove();
     const d = add('user', `<div class="ut">${multiline(m.text)}</div>`
       + '<button class="rewind" title="Rewind: restore files the agent changed since this message and edit it">↶ Rewind</button>');
     d.querySelector('.rewind').onclick = () => vscode.postMessage({ type: 'revert', turn: m.turn });
@@ -520,6 +554,24 @@
     dropDrafts();
     replyEl = add('assistant', '<div class="body"></div>');
     startWaiting();
+  }
+
+  /** Under the plan: Run plan carries it out with the normal tools; Keep planning goes back to the input. */
+  function onPlanReady() {
+    const reply = [...document.querySelectorAll('.msg.assistant')].pop();
+    if (!reply || reply.querySelector('.planbar')) return;
+    const bar = document.createElement('div');
+    bar.className = 'planbar';
+    bar.innerHTML = '<button class="primary" data-a="run">▶ Run plan</button><button data-a="keep">Keep planning</button>';
+    bar.onclick = (e) => {
+      const a = e.target.dataset && e.target.dataset.a;
+      if (a === 'run' && !busy) {
+        setPlanMode(false);
+        vscode.postMessage({ type: 'send', text: 'Carry out the plan above.', includeContext: false, plan: false });
+      } else if (a === 'keep') input.focus();
+    };
+    reply.appendChild(bar);
+    scroll();
   }
 
   // ---------- waiting for the model ----------

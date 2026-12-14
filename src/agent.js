@@ -24,6 +24,10 @@ const MAX_OVERFLOW_RETRIES = 3;
 const MIN_LEARNED_WINDOW = 8000;
 const LEARNED_WINDOW_SHARE = 0.8;   // use 80% of the size that was refused
 const DEFAULT_MAX_TOOL_OUTPUT_CHARS = 20000;
+// Added to the user's message in plan mode. The panel shows the message without it.
+const PLAN_NOTE = '\n\n[Plan mode: investigate only. You can read files and run commands that change nothing; '
+  + 'file edits are not available. When you understand enough, reply with a short numbered plan of the changes you '
+  + 'would make, then stop. The user will review it and tell you when to carry it out.]';
 const DRAFT_UPDATE_MS = 150;     // tool-call previews update at most this often
 const DRAFT_LIVE_CHARS = 3000;    // and show only the latest part of what is being written
 // Strip internal fields (prefixed with _) before sending to the API.
@@ -70,6 +74,7 @@ class Agent {
 
   reset() {
     this.messages = [];
+    this.planMode = false;
     this.checkpoints = [];   // {turn, path, before: string|null}
     this.turnCounter = 0;
     this.chatId = `${Date.now()}`;
@@ -113,7 +118,7 @@ class Agent {
   toJSON() {
     return { id: this.chatId, created: this.created, updated: Date.now(), root: this.getRoot(),
       title: this.title || '(untitled)', messages: this.messages,
-      checkpoints: this.checkpoints, turnCounter: this.turnCounter, pinned: this.pinned };
+      checkpoints: this.checkpoints, turnCounter: this.turnCounter, pinned: this.pinned, planMode: !!this.planMode };
   }
 
   load(d) {
@@ -121,6 +126,7 @@ class Agent {
     this.chatId = d.id; this.created = d.created; this.messages = d.messages || [];
     this.checkpoints = d.checkpoints || []; this.turnCounter = d.turnCounter || 0;
     this.pinned = d.pinned || { requests: [], todos: null };
+    this.planMode = !!d.planMode;
     this.title = d.title && d.title !== '(untitled)' ? d.title : '';
     this.closeUnfinishedToolCalls();
     // Refresh the system prompt (environment/date/project instructions may have changed).
@@ -189,8 +195,10 @@ class Agent {
   /** Resolves once any in-flight run has fully finished. */
   async idle() { if (this.running) await this.running.catch(() => {}); }
 
-  run(userText, displayText) {
+  /** opts.plan: plan mode, where the agent only looks and ends with a plan (see PLAN_NOTE). */
+  run(userText, displayText, opts = {}) {
     if (this.busy) return Promise.resolve();
+    this.planMode = !!opts.plan;
     this.running = this._run(userText, displayText);
     return this.running;
   }
@@ -206,10 +214,11 @@ class Agent {
       if (!cfg.model) throw new Error('No model configured. Set "starkCode.model" in Settings.');
       if (!this.messages.length) this.messages.push({ role: 'system', content: buildSystemPrompt(root, cfg) });
       this.turn = ++this.turnCounter;
-      this.messages.push({ role: 'user', content: userText, _turn: this.turn, _display: displayText || userText });
+      this.messages.push({ role: 'user', content: userText + (this.planMode ? PLAN_NOTE : ''), _turn: this.turn, _display: displayText || userText });
       if (!this.title) this.title = String(displayText || userText).slice(0, 80);
       this.ui.post({ type: 'user', text: displayText || userText, turn: this.turn });
       await this.loop(cfg, root);
+      this.markPlan();
     } catch (e) {
       if (this.abort.signal.aborted) this.ui.post({ type: 'info', text: 'Stopped.' });
       else this.ui.post({ type: 'error', text: String(e.message || e), unlockUrl: e.unlockUrl });
@@ -228,11 +237,12 @@ class Agent {
       let streamed = false;
       try {
         const sent = forApi(messages);
-        const sentChars = JSON.stringify(sent).length + (withTools ? JSON.stringify(toolDefs()).length : 0);
+        const tools = withTools ? this.toolList() : undefined;
+        const sentChars = JSON.stringify(sent).length + (tools ? JSON.stringify(tools).length : 0);
         await this.throttle(Math.ceil(sentChars / this.charsPerToken));
         const r = await streamChat({
           baseUrl: cfg.baseUrl, apiKey, model: cfg.model, messages: sent,
-          tools: withTools ? toolDefs() : undefined,
+          tools,
           signal: this.abort.signal,
           onText: (t) => { streamed = true; onText && onText(t); },
           onReasoning: (t) => { streamed = true; onReasoning && onReasoning(t); },
@@ -356,6 +366,19 @@ class Agent {
     };
   }
 
+  /** The tools offered to the model. Plan mode leaves out the ones that change files. */
+  toolList() {
+    return this.planMode ? toolDefs().filter((d) => getTool(d.function.name).category !== 'edit') : toolDefs();
+  }
+
+  /** A plan-mode run that ended with a reply: mark the reply as the plan, so the panel offers to run it. */
+  markPlan() {
+    const last = this.messages[this.messages.length - 1];
+    if (!this.planMode || !last || last.role !== 'assistant' || !last.content) return;
+    last._plan = true;
+    this.ui.post({ type: 'planReady' });
+  }
+
   async runToolCalls(toolCalls, cfg, root) {
     let stopAfter = false;
     for (const tc of toolCalls) {
@@ -388,6 +411,10 @@ class Agent {
     }
     if (tool.category === 'edit' && prep.path) {
       if (isOutside(root, prep.path)) return { warning: 'This file is outside the workspace.', allowAlways: false };
+    }
+    // Plan mode: commands that can't be shown to be read-only always ask, whatever the approval mode.
+    if (this.planMode && tool.name === 'run_command' && !(prep.readOnly && cfg.autoApproveReadOnlyCommands !== false)) {
+      return { warning: 'Plan mode: this command may change things.', allowAlways: false };
     }
     if (cfg.approvalMode === 'auto') return null;
     if (cfg.approvalMode === 'autoEdit' && tool.category === 'edit') return null;
@@ -440,6 +467,7 @@ class Agent {
 
     if (!tool) return done(false, `Error: unknown tool "${name}".`);
     if (!args || typeof args !== 'object') return done(false, `Error: arguments for ${name} were not valid JSON: ${tc.function.arguments}`);
+    if (this.planMode && tool.category === 'edit') return done(false, 'Error: file edits are not available in plan mode. Put this change in the plan instead.');
 
     const live = this.liveOutput(id);
     const ctx = {
@@ -452,7 +480,7 @@ class Agent {
       if (tool.category === 'edit' && prep.path && fs.existsSync(prep.path) && !this.readFiles.has(prep.path)) {
         return done(false, `Error: read ${args.path} with read_file before modifying it.`);
       }
-      if (tool.name === 'run_command' && cfg.autoApproveReadOnlyCommands !== false) prep.readOnly = await this.isReadOnlyCommand(args, cfg, root);
+      if (tool.name === 'run_command' && (cfg.autoApproveReadOnlyCommands !== false || this.planMode)) prep.readOnly = await this.isReadOnlyCommand(args, cfg, root);
       // Diff of the proposed change, shown in the approval card and in the tool row.
       const diff = typeof prep.newContent === 'string' ? diffLines(prep.oldContent, prep.newContent) : null;
       if (diff) prep.summary = `${prep.summary} (+${diff.adds} −${diff.dels})`;

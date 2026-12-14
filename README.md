@@ -36,6 +36,9 @@ The window is also capped at about 90% of the gateway's tokens-per-minute limit 
 ## Compacting
 Type `/compact` (or click **Compact**) to summarize the conversation now and free up context, for example before starting a new task in the same chat. Add a note on what to keep: `/compact keep the API design decisions`. The summary is shown and can be expanded. Files, and Rewind for earlier edits, are unaffected. The agent also summarizes older steps automatically as it goes (see Context size).
 
+## Plan first
+Click **▾** next to Send and choose **Plan first** (the button then reads **Plan**). The agent reads files and runs commands that change nothing, then replies with a numbered plan. It can't edit files, and any command the read-only check can't clear asks you, even in Auto mode. Under the plan, **Run plan** carries it out with your normal approval setting; **Keep planning** lets you reply with changes first. Each chat remembers whether it is planning.
+
 ## Locked or expired keys
 STARK locks API keys 14 days after they're created or unlocked. When that happens, the agent says so and shows an **Unlock API key** button that opens the unlock page from STARK's error response in your browser. Unlock the key, then send "continue". A key that is invalid or expired gets a different message telling you to update it under Settings. The connection test reports both cases.
 

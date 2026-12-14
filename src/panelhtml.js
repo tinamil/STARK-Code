@@ -18,7 +18,8 @@ function panelBody() {
 <div id="todos" hidden></div>
 <div id="bottom">
 <textarea id="input" rows="3" placeholder="Ask the agent… (Enter to send, Shift+Enter for newline, /compact to summarize)"></textarea>
-<div id="row"><label><input type="checkbox" id="ctx" checked> Include file/selection</label><span class="sp"></span><span id="usage"></span><button id="btnCompact" title="Summarize the conversation to free up context. Tip: type /compact followed by what to keep.">Compact</button><button id="send">Send</button></div>
+<div id="row"><label><input type="checkbox" id="ctx" checked> Include file/selection</label><span class="sp"></span><span id="usage"></span><button id="btnCompact" title="Summarize the conversation to free up context. Tip: type /compact followed by what to keep.">Compact</button><span class="split"><button id="send">Send</button><button id="sendMenu" title="Send options" aria-label="Send options" aria-haspopup="menu">▾</button></span></div>
+<div id="sendOpts" role="menu" hidden><div role="menuitemradio" data-plan="0" aria-checked="true"><span class="check">✓</span><span>Send</span></div><div role="menuitemradio" data-plan="1" aria-checked="false"><span class="check">✓</span><span>Plan first<small>Look around, then propose a plan</small></span></div></div>
 </div>`;
 }
 

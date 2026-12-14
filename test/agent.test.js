@@ -542,3 +542,36 @@ test('a chat saved mid-run (unanswered tool calls) loads and continues', async (
   const ids = sent.filter((m) => m.role === 'tool').map((m) => m.tool_call_id).sort();
   assert.deepStrictEqual(ids, ['a', 'b'], 'every tool call has a result in the request');
 });
+
+test('plan mode: no edit tools, commands that may change things always ask, the final reply is marked as the plan', async (t) => {
+  const seenTools = [];
+  const srv = await mockServer(async (req, body, res) => {
+    seenTools.push((body.tools || []).map((d) => d.function.name));
+    const n = seenTools.length;
+    if (n === 1) return sseChat(res, [toolCall('run_command', { command: 'git status' })], { finish: 'tool_calls' });
+    if (n === 2) return sseChat(res, [toolCall('run_command', { command: 'npm install left-pad' })], { finish: 'tool_calls' });
+    if (n === 3) return sseChat(res, [toolCall('write_file', { path: 'a.txt', content: 'x' })], { finish: 'tool_calls' });
+    if (n === 4) return sseChat(res, [{ content: '1. Add a.txt' }]);
+    return sseChat(res, [{ content: 'Done.' }]);
+  });
+  t.after(srv.close);
+  const root = tempWorkspace();
+  const { agent, posts, approvals } = makeAgent({ base: srv.base, root, config: { approvalMode: 'auto' } });
+  await agent.run('add a file', 'add a file', { plan: true });
+  assert.ok(!seenTools[0].includes('write_file') && !seenTools[0].includes('edit_file') && seenTools[0].includes('read_file'));
+  const user = agent.messages.find((m) => m.role === 'user');
+  assert.match(user.content, /\[Plan mode:/);
+  assert.strictEqual(user._display, 'add a file', 'the panel shows the message without the note');
+  assert.deepStrictEqual(approvals.map((a) => [a.summary, a.warning]), [['npm install left-pad', 'Plan mode: this command may change things.']],
+    'git status ran without asking; npm install asked even in auto mode');
+  assert.match(toolResults(agent)[2], /not available in plan mode/);
+  assert.ok(!require('fs').existsSync(require('path').join(root, 'a.txt')));
+  assert.strictEqual(agent.messages.at(-1)._plan, true);
+  assert.ok(posts.some((p) => p.type === 'planReady'));
+  assert.strictEqual(agent.toJSON().planMode, true);
+
+  await agent.run('Carry out the plan above.');
+  assert.ok(seenTools[4].includes('write_file'), 'Run plan gets the full tools back');
+  assert.strictEqual(agent.planMode, false);
+  assert.strictEqual(posts.filter((p) => p.type === 'planReady').length, 1);
+});
