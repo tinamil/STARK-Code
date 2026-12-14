@@ -71,3 +71,25 @@ test('Windows paths match open documents case-insensitively', async () => {
   const io = createEditorIo(fakeVscode([fakeDoc('C:\\Proj\\A.js', 'buffer')]), 'win32');
   assert.strictEqual((await io.readText('c:\\proj\\a.js')).text, 'buffer');
 });
+
+test('diagnostics: opens a closed file, waits for its problems, and lists only what is under the target', async () => {
+  const root = tempWorkspace({ 'src/a.ts': 'let x: number = "s";', 'src/b.ts': '', 'other/c.ts': '' });
+  const a = path.join(root, 'src', 'a.ts'), c = path.join(root, 'other', 'c.ts');
+  const uri = (p) => ({ scheme: 'file', fsPath: p });
+  const diag = (line, severity, message, code) => ({ range: { start: { line, character: 4 } }, severity, message, source: 'ts', code });
+  let current = [[uri(c), [diag(0, 0, 'elsewhere')]]];
+  const listeners = [];
+  const opened = [];
+  const vscode = {
+    Uri: { file: uri },
+    workspace: { textDocuments: [], async openTextDocument(u) { opened.push(u.fsPath); setTimeout(() => { current = [...current, [uri(a), [diag(0, 0, 'Type string is not assignable', { value: 2322 }), diag(1, 1, 'unused', 6133)]]]; listeners.forEach((f) => f({ uris: [uri(a)] })); }, 30); } },
+    languages: { getDiagnostics: () => current, onDidChangeDiagnostics: (f) => { listeners.push(f); return { dispose() { listeners.splice(listeners.indexOf(f), 1); } }; } },
+  };
+  const io = createEditorIo(vscode, process.platform, { quietMs: 20, quietNewFileMs: 100, maxWaitMs: 1000 });
+  const got = await io.diagnostics(a);
+  assert.deepStrictEqual(opened, [a], 'the file was opened so language servers check it');
+  assert.deepStrictEqual(got.map((d) => [d.line, d.col, d.severity, d.code]), [[1, 5, 'error', 2322], [2, 5, 'warning', 6133]]);
+  assert.strictEqual(listeners.length, 0, 'the listener is removed');
+  assert.deepStrictEqual((await io.diagnostics(path.join(root, 'src'))).length, 2, 'a folder lists everything under it');
+  assert.deepStrictEqual((await io.diagnostics(root)).length, 3);
+});

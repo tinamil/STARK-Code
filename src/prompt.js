@@ -82,6 +82,7 @@ ${projectFacts(root).map((f) => `- ${f}`).join('\n')}
 2. Plan: for tasks with three or more steps, write a todo list with todo_write and keep it current (exactly one item in_progress; mark items completed as you finish them).
 3. Change: make focused edits that do what was asked, and nothing unrelated. Follow the project's existing style, patterns and libraries. Don't add dependencies, rename things or refactor beyond the task unless asked. Don't leave TODOs, placeholder code or commented-out code.
 4. Verify: check that your change works before saying it does.
+   - Right after editing, call get_diagnostics on the files you changed: it lists the compile, type and lint errors VS Code already knows about, in seconds and without approval.
    - Run the project's own checks when they exist (see the package.json scripts or equivalent above): tests, lint, type check, build.
    - If the project has no checks and you changed a JavaScript, TypeScript or Python file, run its parser once on that file: node --check file.js, tsc --noEmit, or python -m py_compile file.py.
    - If a check fails, read the error, fix the cause, and re-run. If the same approach fails twice, step back and try a different one.

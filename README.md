@@ -22,7 +22,7 @@ The icons at the top of the panel are New chat, Redraw, History and Settings. **
 The **Settings** panel (gear icon) shows the installed version at the top right, and covers the connection, conversation memory and approvals. **All settings** opens the rest (context window, shell, timeouts and so on) in VS Code Settings under `starkCode.*`. Settings saved as `oaiAgent.*` by versions before 0.14.0 are moved to the new names automatically.
 
 ## Tools
-read_file, write_file, edit_file, list_dir, glob, grep (uses VS Code's bundled ripgrep), run_command, web_fetch, todo_write.
+read_file, write_file, edit_file, list_dir, glob, grep (uses VS Code's bundled ripgrep), get_diagnostics (the errors and warnings in VS Code's Problems list), run_command, web_fetch, todo_write.
 
 ## Context size
 The agent keeps the conversation small as it works. When it passes `starkCode.compactAt` (default 50,000 tokens), the oldest steps are summarized and the conversation drops to about `starkCode.compactTo` (default 10,000): the system prompt, a summary, and the most recent steps. Each step resends the conversation, so this keeps every step cheap against the daily budget. The trade-off is that the agent re-reads files whose contents were summarized away. Raise both settings for more memory, or lower them for fewer tokens. **Conversation memory** in the Settings panel sets both at once: Small (25k down to 5k), Standard (50k down to 10k), Large (150k down to 30k) or Maximum. Maximum summarizes at 70% of the largest request the model and gateway allow and keeps a quarter of that: with STARK's default 500k tokens-per-minute limit, that is 315k down to about 79k. Every step resends the conversation, so at that size the default 5M daily budget lasts roughly 15 steps.

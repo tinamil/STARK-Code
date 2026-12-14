@@ -8,6 +8,7 @@ const { resolveShell, powerShellArgs, decodeCliXml } = require('./shell');
 const explanationParam = (what) => ({ type: 'string', description: `One short sentence for the user: what this ${what} does and why. Shown in the approval prompt.` });
 const MAX_OUTPUT_CHARS = 5e6;    // command output kept in memory is cut back to the last
 const KEEP_OUTPUT_CHARS = 2e6;   // KEEP_OUTPUT_CHARS once it passes MAX_OUTPUT_CHARS
+const MAX_DIAGNOSTICS = 200;     // get_diagnostics lists at most this many problems
 const ANSI_ESCAPE = /\x1b\[[0-9;?]*[A-Za-z]/g;
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', '.next', '__pycache__', '.venv', 'venv', 'target', '.idea']);
@@ -190,6 +191,34 @@ const TOOLS = [
       const w = await ctx.io.writeText(prep.path, prep.newContent, prep.encoding);
       const note = w && w.savedUserChanges ? ' The file had unsaved changes in the editor; they were saved too.' : '';
       return `Edited ${rel(ctx.root, prep.path)} (${prep.count} replacement${prep.count > 1 ? 's' : ''}).${note}`;
+    },
+  },
+  {
+    name: 'get_diagnostics', category: 'read',
+    description: 'Problems VS Code reports (compile errors, type errors, lint warnings) for a file, a folder, or the whole workspace. '
+      + 'Much faster than a build for checking whether an edit broke something. Covers only languages that have a VS Code extension installed.',
+    parameters: { type: 'object', properties: {
+      path: { type: 'string', description: 'File or folder (default: the whole workspace)' },
+      include_warnings: { type: 'boolean', description: 'Also list warnings (default true). Info and hints are never listed.' },
+    } },
+    async run(a, ctx) {
+      if (!ctx.io || !ctx.io.diagnostics) return 'Diagnostics are only available when the agent runs inside VS Code.';
+      const target = resolvePath(ctx.root, a.path || '.');
+      const shown = a.include_warnings === false ? ['error'] : ['error', 'warning'];
+      const found = (await ctx.io.diagnostics(target)).filter((d) => shown.includes(d.severity));
+      const where = a.path ? rel(ctx.root, target) : 'the workspace';
+      if (!found.length) {
+        return `No ${shown.length > 1 ? 'errors or warnings' : 'errors'} reported for ${where}. `
+          + '(VS Code only knows about problems its language extensions find, mostly in files that are open or were checked recently.)';
+      }
+      found.sort((x, y) => (x.severity !== y.severity ? (x.severity === 'error' ? -1 : 1) : x.path.localeCompare(y.path) || x.line - y.line));
+      const errors = found.filter((d) => d.severity === 'error').length;
+      const lines = found.slice(0, MAX_DIAGNOSTICS).map((d) => {
+        const tag = [d.source, d.code].filter((x) => x !== undefined && x !== '').join(' ');
+        return `${rel(ctx.root, d.path)}:${d.line}:${d.col} ${d.severity}${tag ? ` (${tag})` : ''}: ${d.message}`;
+      });
+      if (found.length > MAX_DIAGNOSTICS) lines.push(`... ${found.length - MAX_DIAGNOSTICS} more`);
+      return `${errors} error(s), ${found.length - errors} warning(s) in ${where}:\n${lines.join('\n')}`;
     },
   },
   {

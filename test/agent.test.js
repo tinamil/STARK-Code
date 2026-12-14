@@ -575,3 +575,20 @@ test('plan mode: no edit tools, commands that may change things always ask, the 
   assert.strictEqual(agent.planMode, false);
   assert.strictEqual(posts.filter((p) => p.type === 'planReady').length, 1);
 });
+
+test('get_diagnostics: errors first, filtered by severity, with a clear message when there is nothing or no VS Code', async () => {
+  const { getTool } = require('../src/tools');
+  const tool = getTool('get_diagnostics');
+  const root = tempWorkspace({ 'a.js': '' });
+  const p = require('path').join(root, 'a.js');
+  const found = [
+    { path: p, line: 3, col: 1, severity: 'warning', message: 'unused', source: 'eslint', code: 'no-unused-vars' },
+    { path: p, line: 9, col: 2, severity: 'error', message: 'bad', source: 'ts', code: 2322 },
+    { path: p, line: 1, col: 1, severity: 'info', message: 'fyi', source: 'x' },
+  ];
+  const ctx = (list) => ({ root, io: { diagnostics: async () => list } });
+  assert.strictEqual(await tool.run({}, ctx(found)), '1 error(s), 1 warning(s) in the workspace:\na.js:9:2 error (ts 2322): bad\na.js:3:1 warning (eslint no-unused-vars): unused');
+  assert.match(await tool.run({ path: 'a.js', include_warnings: false }, ctx(found)), /^1 error\(s\), 0 warning\(s\) in a\.js:\na\.js:9:2 error/);
+  assert.match(await tool.run({ path: 'a.js' }, ctx([])), /^No errors or warnings reported for a\.js\./);
+  assert.match(await tool.run({}, { root, io: {} }), /only available .* inside VS Code/);
+});
