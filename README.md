@@ -83,7 +83,7 @@ On Windows, commands run in PowerShell: PowerShell 7 if it is installed, otherwi
 - Read-only commands run without asking, as long as every path they touch is inside the workspace. Examples: `Get-Content`, `Get-ChildItem`, `Select-String`, `type`, `dir`, `findstr`, `cat`, `grep`, `git status/diff/log/show`, `node --check`, `tsc --noEmit`, `--version` checks. They also run without asking when wrapped in `powershell -NoProfile -Command "..."`. Anything with pipes, variables, chaining, redirects or script blocks still asks. Turn this off with `starkCode.autoApproveReadOnlyCommands`.
 - Read-only PowerShell scripts (pipelines, variables, `ForEach-Object`, `[regex]::Matches`, …) also run without asking. PowerShell's own parser analyzes the script without running it. It runs only if every command, .NET call, method, type and path is on a read-only list and inside the workspace, and the script is passed as one cleanly quoted argument (`powershell -NoProfile -Command "…"` with no inner double quotes). Anything else asks. Turn this off with `starkCode.autoApproveReadOnlyScripts`.
 - These always ask, even in `auto` mode, and never offer "Always allow":
-  - destructive commands (`rm -rf`, `git push --force`, `git reset --hard`, `DROP TABLE`, `sudo`, `terraform destroy` and similar)
+  - destructive commands (any file delete such as `rm`, `del` or `Remove-Item`, `git push --force`, `git reset --hard`, `DROP TABLE`, `sudo`, `terraform destroy` and similar)
   - edits to files outside the workspace
 - `autoApproveCommands` (empty by default) lists extra command prefixes that run without asking, such as `npm test`. Commands that contain `; & | $ < >` or a backtick always ask.
 

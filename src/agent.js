@@ -46,9 +46,9 @@ const DANGER = [
   /\bgit\s+(rebase|filter-branch|stash\s+(drop|clear))\b/, /\bdrop\s+(table|database|schema)\b/i, /\btruncate\s+table\b/i,
   /\bdelete\s+from\b/i, /\bmkfs\b/, /\bdd\s+.*\bof=/, /\b(shutdown|reboot|halt)\b/, /\bdel\s+.*\/[sq]\b/i,
   /\b(rmdir|rd)\s+.*\/s\b/i,
-  // PowerShell: Remove-Item or an alias with -Recurse, which may be shortened to any prefix (-r, -rec),
-  // or a list of files piped into a delete (Get-ChildItem -Recurse | Remove-Item).
-  /\b(Remove-Item|ri|rm|del|erase|rd|rmdir)\b[^;|&\n]*\s-r(e(c(u(r(se?)?)?)?)?)?(\s|:|$)/i, /\|\s*(Remove-Item|ri|rm|del|erase|rd|rmdir)\b/i,
+  // Any delete: a delete command at the start of a command (also after ; & | ( or cmd /c, or through
+  // xargs), whether it removes one file or a whole tree. Plus git rm and find -delete.
+  /(^|[;&|({]\s*|\bxargs\s+(-\S+\s+)*|\/c\s+)(rm|unlink|Remove-Item|ri|del|erase|rd|rmdir)(\s|$)/im, /\bgit\s+rm\b/, /\bfind\b.*\s-delete\b/,
   /\bformat\s+[a-z]:/i, /\bch(mod|own)\s+-R\b/, /\bsudo\b/,
   /:\(\)\s*\{/, />\s*\/dev\/sd/, /\bkubectl\s+delete\b/, /\bterraform\s+(destroy|apply)\b/, /\b(npm|yarn|pnpm)\s+publish\b/,
   /\bdocker\s+(system\s+prune|rm|rmi|volume\s+rm)\b/, /\b(curl|wget)\b.*\|\s*(sudo\s+)?(ba|z)?sh\b/,

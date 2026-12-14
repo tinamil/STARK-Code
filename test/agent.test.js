@@ -168,12 +168,15 @@ test('approval rules: read-only commands, newlines, reads outside the workspace,
   assert.strictEqual(await asks('read_file', { path: '..foo/x' }), false);
   assert.strictEqual(await asks('run_command', { command: 'rm -rf build' }, { approvalMode: 'auto' }), true);
   assert.strictEqual(await asks('run_command', { command: 'npm test' }, { approvalMode: 'auto' }), false);
-  // Recursive deletes in PowerShell, with shortened flags, aliases, and piped file lists; single-file deletes are ordinary.
-  for (const command of ['Remove-Item build -Recurse -Force', 'Remove-Item -r build', 'remove-item build -Rec', 'ri build -r',
-    'rm build -Recurse:$true', 'Get-ChildItem -Recurse *.tmp | Remove-Item', 'gci out | ri']) {
+  // Every delete counts as destructive: one file or a tree, in any shell, by alias, piped, chained or through xargs.
+  for (const command of ['Remove-Item build -Recurse -Force', 'Remove-Item -r build', 'ri build -r', 'Remove-Item build/out.txt',
+    'remove-item a.txt -Force', 'rm a.txt', 'rm -- a.txt', 'unlink a.txt', 'del a.txt', 'erase a.txt', 'rd empty', 'rmdir empty',
+    'cmd /c del a.txt', 'npm test; rm out.log', 'npm test && del out.log', 'Get-ChildItem -Recurse *.tmp | Remove-Item', 'gci out | ri',
+    'find . -name "*.tmp" | xargs rm', 'find . -name "*.tmp" | xargs -0 rm', 'find . -name "*.tmp" -delete', 'git rm a.txt', '(rm a.txt)']) {
     assert.strictEqual(await asks('run_command', { command }, { approvalMode: 'auto' }), true, command);
   }
-  for (const command of ['Remove-Item build/out.txt', 'Remove-Item a.txt -Force', 'git log -r', 'Get-ChildItem -Recurse src']) {
+  for (const command of ['git log -r', 'Get-ChildItem -Recurse src', 'npm run format', 'node scripts/remove-old.js', 'echo delete me',
+    'grep -r "rm " src', 'npm run build -- --rmdir-check', 'git diff --diff-filter=D']) {
     assert.strictEqual(await asks('run_command', { command }, { approvalMode: 'auto' }), false, command);
   }
 });
