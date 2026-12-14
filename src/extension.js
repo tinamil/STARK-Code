@@ -167,8 +167,8 @@ ${panelBody()}
       case 'ready': await this.onReady(); break;
       case 'refresh': this.refresh(m.draft); break;
       // ----- conversation -----
-      case 'send': await this.sendMessage(m.text, m.includeContext); break;
-      case 'queue': await this.queueMessage(m.text, m.includeContext); break;
+      case 'send': await this.sendMessage(m.text, m.includeContext, m.plan); break;
+      case 'queue': await this.queueMessage(m.text, m.includeContext, m.plan); break;
       case 'unqueue': this.agent.unqueue(m.id); break;
       case 'stop': this.agent.stop(); break;
       case 'compact': if (await this.agent.compactNow((m.focus || '').trim())) await this.saveChat(); break;
@@ -218,14 +218,14 @@ ${panelBody()}
     if (!getConfig().model) this.post({ type: 'setup', ...(await this.setupState()), first: true });
   }
 
-  async sendMessage(text, includeContext) {
-    await this.agent.run(text + (includeContext ? this.editorContext() : ''), text);
+  async sendMessage(text, includeContext, plan) {
+    await this.agent.run(text + (includeContext ? this.editorContext() : ''), text, { plan: !!plan });
     await this.saveChat();
   }
 
   /** Typed while the agent works: delivered after the current step. If it just finished, send normally. */
-  async queueMessage(text, includeContext) {
-    if (!this.agent.busy) { await this.sendMessage(text, includeContext); return; }
+  async queueMessage(text, includeContext, plan) {
+    if (!this.agent.busy) { await this.sendMessage(text, includeContext, plan); return; }
     const id = this.agent.enqueue(text + (includeContext ? this.editorContext() : ''), text);
     this.post({ type: 'queued', id, text });
   }
@@ -373,6 +373,9 @@ ${panelBody()}
       }
     }
     if (todos) this.post({ type: 'todos', todos });
+    this.post({ type: 'planMode', on: !!this.agent.planMode });
+    const last = msgs[msgs.length - 1];
+    if (last && last._plan) this.post({ type: 'planReady' });
   }
 
   async revert(turn) {

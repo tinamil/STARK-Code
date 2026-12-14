@@ -22,7 +22,7 @@ The icons at the top of the panel are New chat, Redraw, History and Settings. **
 The **Settings** panel (gear icon) shows the installed version at the top right, and covers the connection, conversation memory and approvals. **All settings** opens the rest (context window, shell, timeouts and so on) in VS Code Settings under `starkCode.*`. Settings saved as `oaiAgent.*` by versions before 0.14.0 are moved to the new names automatically.
 
 ## Tools
-read_file, write_file, edit_file, list_dir, glob, grep (uses VS Code's bundled ripgrep), run_command, web_fetch, todo_write.
+read_file, write_file, edit_file, list_dir, glob, grep (uses VS Code's bundled ripgrep), get_diagnostics (the errors and warnings in VS Code's Problems list), run_command, web_fetch, todo_write.
 
 ## Context size
 The agent keeps the conversation small as it works. When it passes `starkCode.compactAt` (default 50,000 tokens), the oldest steps are summarized and the conversation drops to about `starkCode.compactTo` (default 10,000): the system prompt, a summary, and the most recent steps. Each step resends the conversation, so this keeps every step cheap against the daily budget. The trade-off is that the agent re-reads files whose contents were summarized away. Raise both settings for more memory, or lower them for fewer tokens. **Conversation memory** in the Settings panel sets both at once: Small (25k down to 5k), Standard (50k down to 10k), Large (150k down to 30k) or Maximum. Maximum summarizes at 70% of the largest request the model and gateway allow and keeps a quarter of that: with STARK's default 500k tokens-per-minute limit, that is 315k down to about 79k. Every step resends the conversation, so at that size the default 5M daily budget lasts roughly 15 steps.
@@ -35,6 +35,9 @@ The window is also capped at about 90% of the gateway's tokens-per-minute limit 
 
 ## Compacting
 Type `/compact` (or click **Compact**) to summarize the conversation now and free up context, for example before starting a new task in the same chat. Add a note on what to keep: `/compact keep the API design decisions`. The summary is shown and can be expanded. Files, and Rewind for earlier edits, are unaffected. The agent also summarizes older steps automatically as it goes (see Context size).
+
+## Plan first
+Click **▾** next to Send and choose **Plan first** (the button then reads **Plan**). The agent reads files and runs commands that change nothing, then replies with a numbered plan. It can't edit files, and any command the read-only check can't clear asks you, even in Auto mode. Under the plan, **Run plan** carries it out with your normal approval setting; **Keep planning** lets you reply with changes first. Each chat remembers whether it is planning.
 
 ## Locked or expired keys
 STARK locks API keys 14 days after they're created or unlocked. When that happens, the agent says so and shows an **Unlock API key** button that opens the unlock page from STARK's error response in your browser. Unlock the key, then send "continue". A key that is invalid or expired gets a different message telling you to update it under Settings. The connection test reports both cases.
@@ -80,7 +83,7 @@ On Windows, commands run in PowerShell: PowerShell 7 if it is installed, otherwi
 - Read-only commands run without asking, as long as every path they touch is inside the workspace. Examples: `Get-Content`, `Get-ChildItem`, `Select-String`, `type`, `dir`, `findstr`, `cat`, `grep`, `git status/diff/log/show`, `node --check`, `tsc --noEmit`, `--version` checks. They also run without asking when wrapped in `powershell -NoProfile -Command "..."`. Anything with pipes, variables, chaining, redirects or script blocks still asks. Turn this off with `starkCode.autoApproveReadOnlyCommands`.
 - Read-only PowerShell scripts (pipelines, variables, `ForEach-Object`, `[regex]::Matches`, …) also run without asking. PowerShell's own parser analyzes the script without running it. It runs only if every command, .NET call, method, type and path is on a read-only list and inside the workspace, and the script is passed as one cleanly quoted argument (`powershell -NoProfile -Command "…"` with no inner double quotes). Anything else asks. Turn this off with `starkCode.autoApproveReadOnlyScripts`.
 - These always ask, even in `auto` mode, and never offer "Always allow":
-  - destructive commands (`rm -rf`, `git push --force`, `git reset --hard`, `DROP TABLE`, `sudo`, `terraform destroy` and similar)
+  - destructive commands (any file delete such as `rm`, `del` or `Remove-Item`, `git push --force`, `git reset --hard`, `DROP TABLE`, `sudo`, `terraform destroy` and similar)
   - edits to files outside the workspace
 - `autoApproveCommands` (empty by default) lists extra command prefixes that run without asking, such as `npm test`. Commands that contain `; & | $ < >` or a backtick always ask.
 

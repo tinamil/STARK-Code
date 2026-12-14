@@ -105,3 +105,18 @@ body:not(.busy) .msg.user:hover .rewind { display: block; }
 @keyframes wait-pulse { 50% { opacity: .3; } }
 .tool.draft { border-left-style: dashed; }
 @media (prefers-reduced-motion: reduce) { .wait { animation: none; } }
+/* Send ▾: the split button and its menu (Send / Plan first) */
+.split { display: inline-flex; }
+.split #send { border-radius: 2px 0 0 2px; }
+#sendMenu { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border-left: 1px solid rgba(255, 255, 255, .35); border-radius: 0 2px 2px 0; padding: 0 6px; font-size: 10px; }
+.split.plan #send:not(.stop), .split.plan #sendMenu { background: #5a3fa8; color: #fff; }
+body.busy #sendMenu { display: none; }
+body.busy .split #send { border-radius: 2px; }
+#sendOpts { position: fixed; right: 8px; bottom: 40px; z-index: 5; min-width: 220px; padding: 4px 0; font-size: 12px;
+  background: var(--vscode-menu-background, #252526); color: var(--vscode-menu-foreground, inherit); border: 1px solid var(--vscode-menu-border, #454545); box-shadow: 0 2px 8px rgba(0, 0, 0, .5); }
+#sendOpts > div { display: flex; gap: 8px; padding: 5px 12px; cursor: pointer; outline: none; }
+#sendOpts > div:hover, #sendOpts > div:focus { background: var(--vscode-menu-selectionBackground, #04395e); color: var(--vscode-menu-selectionForeground, inherit); }
+#sendOpts .check { visibility: hidden; } #sendOpts [aria-checked="true"] .check { visibility: visible; }
+#sendOpts small { display: block; opacity: .65; font-size: 11px; }
+.planbar { display: flex; gap: 6px; margin-top: 8px; }
+.planbar button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }

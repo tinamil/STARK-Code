@@ -23,8 +23,41 @@ ui('sending: Enter sends, /compact is a command, model dropdown shows names', as
   await page.fill('#input', 'please /compact this'); await page.press('#input', 'Enter');
   await page.selectOption('#model', 'model-b');
   assert.deepStrictEqual(await sent(), [
-    { type: 'send', text: 'fix the bug', includeContext: true }, { type: 'compact', focus: 'keep the API notes' },
-    { type: 'send', text: 'please /compact this', includeContext: true }, { type: 'setModel', model: 'model-b' }]);
+    { type: 'send', text: 'fix the bug', includeContext: true, plan: false }, { type: 'compact', focus: 'keep the API notes' },
+    { type: 'send', text: 'please /compact this', includeContext: true, plan: false }, { type: 'setModel', model: 'model-b' }]);
+});
+
+ui('Send ▾: Plan first sends a plan request; the plan gets Run plan and Keep planning', async ({ page, send, sent }) => {
+  assert.strictEqual(await page.isHidden('#sendOpts'), true);
+  await page.click('#sendMenu');
+  assert.strictEqual(await page.isVisible('#sendOpts'), true);
+  await page.click('#log');
+  assert.strictEqual(await page.isHidden('#sendOpts'), true, 'a click elsewhere closes the menu');
+  await page.click('#sendMenu');
+  await page.click('#sendOpts [data-plan="1"]');
+  assert.strictEqual(await page.isHidden('#sendOpts'), true);
+  assert.strictEqual(await page.textContent('#send'), 'Plan');
+  assert.match(await page.getAttribute('#input', 'placeholder'), /planned/);
+  await page.fill('#input', 'tidy the config'); await page.press('#input', 'Enter');
+  assert.deepStrictEqual(await sent(), [{ type: 'send', text: 'tidy the config', includeContext: true, plan: true }]);
+  await send({ type: 'status', busy: true });
+  assert.strictEqual(await page.textContent('#send'), 'Stop');
+  assert.strictEqual(await page.isHidden('#sendMenu'), true, 'no switching modes mid-run');
+  await send({ type: 'assistantStart' }); await send({ type: 'delta', text: '1. Do it' }); await send({ type: 'assistantEnd' });
+  await send({ type: 'planReady' });
+  await send({ type: 'status', busy: false });
+  assert.strictEqual(await page.textContent('#send'), 'Plan', 'still planning until Run plan');
+  await page.click('.planbar [data-a="keep"]');
+  assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'input');
+  await page.click('.planbar [data-a="run"]');
+  assert.deepStrictEqual(await sent(), [{ type: 'send', text: 'Carry out the plan above.', includeContext: false, plan: false }]);
+  assert.strictEqual(await page.textContent('#send'), 'Send');
+  await send({ type: 'user', text: 'Carry out the plan above.', turn: 2 });
+  assert.strictEqual(await page.locator('.planbar').count(), 0);
+  await send({ type: 'planMode', on: true });
+  assert.strictEqual(await page.textContent('#send'), 'Plan', 'a reopened chat that was planning');
+  await page.click('#sendMenu'); await page.keyboard.press('ArrowUp'); await page.keyboard.press('Enter');
+  assert.strictEqual(await page.textContent('#send'), 'Send', 'the menu works from the keyboard');
 });
 
 ui('header icons: each has a name; Redraw keeps the draft', async ({ page, sent }) => {

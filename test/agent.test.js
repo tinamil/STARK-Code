@@ -168,12 +168,15 @@ test('approval rules: read-only commands, newlines, reads outside the workspace,
   assert.strictEqual(await asks('read_file', { path: '..foo/x' }), false);
   assert.strictEqual(await asks('run_command', { command: 'rm -rf build' }, { approvalMode: 'auto' }), true);
   assert.strictEqual(await asks('run_command', { command: 'npm test' }, { approvalMode: 'auto' }), false);
-  // Recursive deletes in PowerShell, with shortened flags, aliases, and piped file lists; single-file deletes are ordinary.
-  for (const command of ['Remove-Item build -Recurse -Force', 'Remove-Item -r build', 'remove-item build -Rec', 'ri build -r',
-    'rm build -Recurse:$true', 'Get-ChildItem -Recurse *.tmp | Remove-Item', 'gci out | ri']) {
+  // Every delete counts as destructive: one file or a tree, in any shell, by alias, piped, chained or through xargs.
+  for (const command of ['Remove-Item build -Recurse -Force', 'Remove-Item -r build', 'ri build -r', 'Remove-Item build/out.txt',
+    'remove-item a.txt -Force', 'rm a.txt', 'rm -- a.txt', 'unlink a.txt', 'del a.txt', 'erase a.txt', 'rd empty', 'rmdir empty',
+    'cmd /c del a.txt', 'npm test; rm out.log', 'npm test && del out.log', 'Get-ChildItem -Recurse *.tmp | Remove-Item', 'gci out | ri',
+    'find . -name "*.tmp" | xargs rm', 'find . -name "*.tmp" | xargs -0 rm', 'find . -name "*.tmp" -delete', 'git rm a.txt', '(rm a.txt)']) {
     assert.strictEqual(await asks('run_command', { command }, { approvalMode: 'auto' }), true, command);
   }
-  for (const command of ['Remove-Item build/out.txt', 'Remove-Item a.txt -Force', 'git log -r', 'Get-ChildItem -Recurse src']) {
+  for (const command of ['git log -r', 'Get-ChildItem -Recurse src', 'npm run format', 'node scripts/remove-old.js', 'echo delete me',
+    'grep -r "rm " src', 'npm run build -- --rmdir-check', 'git diff --diff-filter=D']) {
     assert.strictEqual(await asks('run_command', { command }, { approvalMode: 'auto' }), false, command);
   }
 });
@@ -541,4 +544,54 @@ test('a chat saved mid-run (unanswered tool calls) loads and continues', async (
   const sent = srv.requests.filter((r) => r.body && r.body.tools).at(-1).body.messages;
   const ids = sent.filter((m) => m.role === 'tool').map((m) => m.tool_call_id).sort();
   assert.deepStrictEqual(ids, ['a', 'b'], 'every tool call has a result in the request');
+});
+
+test('plan mode: no edit tools, commands that may change things always ask, the final reply is marked as the plan', async (t) => {
+  const seenTools = [];
+  const srv = await mockServer(async (req, body, res) => {
+    seenTools.push((body.tools || []).map((d) => d.function.name));
+    const n = seenTools.length;
+    if (n === 1) return sseChat(res, [toolCall('run_command', { command: 'git status' })], { finish: 'tool_calls' });
+    if (n === 2) return sseChat(res, [toolCall('run_command', { command: 'npm install left-pad' })], { finish: 'tool_calls' });
+    if (n === 3) return sseChat(res, [toolCall('write_file', { path: 'a.txt', content: 'x' })], { finish: 'tool_calls' });
+    if (n === 4) return sseChat(res, [{ content: '1. Add a.txt' }]);
+    return sseChat(res, [{ content: 'Done.' }]);
+  });
+  t.after(srv.close);
+  const root = tempWorkspace();
+  const { agent, posts, approvals } = makeAgent({ base: srv.base, root, config: { approvalMode: 'auto' } });
+  await agent.run('add a file', 'add a file', { plan: true });
+  assert.ok(!seenTools[0].includes('write_file') && !seenTools[0].includes('edit_file') && seenTools[0].includes('read_file'));
+  const user = agent.messages.find((m) => m.role === 'user');
+  assert.match(user.content, /\[Plan mode:/);
+  assert.strictEqual(user._display, 'add a file', 'the panel shows the message without the note');
+  assert.deepStrictEqual(approvals.map((a) => [a.summary, a.warning]), [['npm install left-pad', 'Plan mode: this command may change things.']],
+    'git status ran without asking; npm install asked even in auto mode');
+  assert.match(toolResults(agent)[2], /not available in plan mode/);
+  assert.ok(!require('fs').existsSync(require('path').join(root, 'a.txt')));
+  assert.strictEqual(agent.messages.at(-1)._plan, true);
+  assert.ok(posts.some((p) => p.type === 'planReady'));
+  assert.strictEqual(agent.toJSON().planMode, true);
+
+  await agent.run('Carry out the plan above.');
+  assert.ok(seenTools[4].includes('write_file'), 'Run plan gets the full tools back');
+  assert.strictEqual(agent.planMode, false);
+  assert.strictEqual(posts.filter((p) => p.type === 'planReady').length, 1);
+});
+
+test('get_diagnostics: errors first, filtered by severity, with a clear message when there is nothing or no VS Code', async () => {
+  const { getTool } = require('../src/tools');
+  const tool = getTool('get_diagnostics');
+  const root = tempWorkspace({ 'a.js': '' });
+  const p = require('path').join(root, 'a.js');
+  const found = [
+    { path: p, line: 3, col: 1, severity: 'warning', message: 'unused', source: 'eslint', code: 'no-unused-vars' },
+    { path: p, line: 9, col: 2, severity: 'error', message: 'bad', source: 'ts', code: 2322 },
+    { path: p, line: 1, col: 1, severity: 'info', message: 'fyi', source: 'x' },
+  ];
+  const ctx = (list) => ({ root, io: { diagnostics: async () => list } });
+  assert.strictEqual(await tool.run({}, ctx(found)), '1 error(s), 1 warning(s) in the workspace:\na.js:9:2 error (ts 2322): bad\na.js:3:1 warning (eslint no-unused-vars): unused');
+  assert.match(await tool.run({ path: 'a.js', include_warnings: false }, ctx(found)), /^1 error\(s\), 0 warning\(s\) in a\.js:\na\.js:9:2 error/);
+  assert.match(await tool.run({ path: 'a.js' }, ctx([])), /^No errors or warnings reported for a\.js\./);
+  assert.match(await tool.run({}, { root, io: {} }), /only available .* inside VS Code/);
 });
